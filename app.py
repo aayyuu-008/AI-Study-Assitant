@@ -8,8 +8,6 @@ All data is stored in a local SQLite DB.
 AI backend auto-detects:
   - If GROQ_API_KEY is set  -> uses Groq cloud API (for deployment / fast inference)
   - Otherwise               -> uses local Ollama (for local dev, no API key needed)
-
-Both backends run the same llama3.2 family models, so output quality is identical.
 """
 
 from __future__ import annotations
@@ -37,10 +35,18 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
 
 # --- Groq cloud (used when GROQ_API_KEY is set) ---
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.2-3b-preview")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+# Old Llama models (llama-3.2-3b-preview, llama-3.1-8b-instant) were shut down
+# on Groq, so the default is now a current model. If GROQ_MODEL is empty or
+# missing, this default is used.
+GROQ_MODEL = (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b").strip()
+# If the chosen model is rejected, these are tried next (in order).
+GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_TIMEOUT_SECONDS = 60
+GROQ_TIMEOUT_SECONDS = 90
+# gpt-oss models "think" before answering, and that uses up tokens too,
+# so we never go below this limit or answers could be cut off.
+GROQ_MIN_MAX_TOKENS = 3000
 
 # Generation defaults
 DEFAULT_QUESTION_COUNT = 8
@@ -195,31 +201,51 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
     that mode only permits a top-level JSON object, while several of our prompts
     ask for a top-level JSON array. Our prompts already request JSON explicitly,
     and parse_json_response() robustly extracts it from the raw text.
+
+    If Groq rejects the model (retired / not found), the next model in
+    GROQ_FALLBACK_MODELS is tried automatically. Any other error is raised
+    with Groq's real message so it shows up on screen and in the logs.
     """
-    payload: dict[str, Any] = {
-        "model": GROQ_MODEL,
-        "messages": messages,
-        "temperature": MODEL_TEMPERATURE,
-        "top_p": MODEL_TOP_P,
-        "max_tokens": max_tokens,
-    }
+    models = [GROQ_MODEL] + [m for m in GROQ_FALLBACK_MODELS if m != GROQ_MODEL]
+    last_error = "Groq request failed."
 
-    try:
-        resp = requests.post(
-            GROQ_URL,
-            headers={
-                "Authorization": f"Bearer {GROQ_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=GROQ_TIMEOUT_SECONDS,
-        )
-        resp.raise_for_status()
-    except requests.exceptions.RequestException as exc:
-        raise LLMError(f"AI service error: {exc}") from exc
+    for model in models:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": MODEL_TEMPERATURE,
+            "top_p": MODEL_TOP_P,
+            "max_tokens": max(max_tokens, GROQ_MIN_MAX_TOKENS),
+        }
 
-    data = resp.json()
-    return data["choices"][0]["message"]["content"]
+        try:
+            resp = requests.post(
+                GROQ_URL,
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=GROQ_TIMEOUT_SECONDS,
+            )
+        except requests.exceptions.RequestException as exc:
+            raise LLMError(f"AI service error: {exc}") from exc
+
+        if resp.ok:
+            data = resp.json()
+            message = data["choices"][0]["message"]
+            return message.get("content") or ""
+
+        # Not OK: log Groq's real reason so it is visible in Render logs.
+        print("GROQ ERROR:", resp.status_code, model, resp.text, flush=True)
+        last_error = f"Groq {resp.status_code} (model: {model}): {resp.text[:300]}"
+
+        # Model problem -> try the next model. Anything else -> stop.
+        if resp.status_code in (400, 404) and "model" in resp.text.lower():
+            continue
+        break
+
+    raise LLMError(last_error)
 
 
 # --------------------------------------------------------------------- #
@@ -494,7 +520,11 @@ def generate_questions(note_id: int):
     try:
         result = ask_llm(prompt, max_tokens=1500, json_mode=True)
         questions = as_list(parse_json_response(result))
-    except (LLMError, ValueError):
+    except LLMError as exc:
+        print(f"Error generating questions: {exc}", flush=True)
+        return jsonify({"error": str(exc)}), 503
+    except ValueError as exc:
+        print(f"Error generating questions: {exc}", flush=True)
         return jsonify({"error": "Question generation failed. Please try again."}), 500
     return jsonify(questions)
 
@@ -514,8 +544,11 @@ def generate_flashcards(note_id: int):
             prompt, system=FLASHCARDS_SYSTEM, max_tokens=1500, json_mode=True
         )
         flashcards = as_list(parse_json_response(result))
-    except (LLMError, ValueError) as exc:
-        print(f"Error generating flashcards: {exc}")
+    except LLMError as exc:
+        print(f"Error generating flashcards: {exc}", flush=True)
+        return jsonify({"error": str(exc)}), 503
+    except ValueError as exc:
+        print(f"Error generating flashcards: {exc}", flush=True)
         return jsonify(
             {"error": "Flashcard generation failed. Please try again."}
         ), 500
@@ -536,7 +569,11 @@ def generate_mcq(note_id: int):
     try:
         result = ask_llm(prompt, max_tokens=1800, json_mode=True)
         mcqs = as_list(parse_json_response(result))
-    except (LLMError, ValueError):
+    except LLMError as exc:
+        print(f"Error generating MCQs: {exc}", flush=True)
+        return jsonify({"error": str(exc)}), 503
+    except ValueError as exc:
+        print(f"Error generating MCQs: {exc}", flush=True)
         return jsonify({"error": "MCQ generation failed. Please try again."}), 500
 
     db = get_db()
@@ -622,7 +659,11 @@ def check_answer(note_id: int):
         evaluation = parse_json_response(result)
         if isinstance(evaluation, list):
             evaluation = evaluation[0] if evaluation else {}
-    except (LLMError, ValueError):
+    except LLMError as exc:
+        print(f"Error evaluating answer: {exc}", flush=True)
+        return jsonify({"error": str(exc)}), 503
+    except ValueError as exc:
+        print(f"Error evaluating answer: {exc}", flush=True)
         return jsonify({"error": "Evaluation failed. Please try again."}), 500
     return jsonify(evaluation)
 

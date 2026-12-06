@@ -1,11 +1,15 @@
 """
 AI Study Assistant - Flask Backend
 -----------------------------------
-Uploads notes/PDFs and uses a local Ollama model to generate summaries,
-practice questions, MCQs, flashcards, evaluate answers, and power a
-"chat with my notes" assistant. All data is stored in a local SQLite DB.
+Uploads notes/PDFs and uses an LLM to generate summaries, practice questions,
+MCQs, flashcards, evaluate answers, and power a "chat with my notes" assistant.
+All data is stored in a local SQLite DB.
 
-No API key needed -- runs entirely on local AI via Ollama.
+AI backend auto-detects:
+  - If GROQ_API_KEY is set  -> uses Groq cloud API (for deployment / fast inference)
+  - Otherwise               -> uses local Ollama (for local dev, no API key needed)
+
+Both backends run the same llama3.2 family models, so output quality is identical.
 """
 
 from __future__ import annotations
@@ -28,11 +32,18 @@ DB_PATH = os.path.join(BASE_DIR, "study_assistant.db")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+# --- Local Ollama (used when GROQ_API_KEY is not set) ---
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
 
+# --- Groq cloud (used when GROQ_API_KEY is set) ---
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.2-3b-preview")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_TIMEOUT_SECONDS = 60
+
 # Generation defaults
-DEFAULT_QUESTION_COUNT = 88
+DEFAULT_QUESTION_COUNT = 8
 DEFAULT_FLASHCARD_COUNT = 6
 DEFAULT_MCQ_COUNT = 5
 
@@ -118,11 +129,16 @@ def init_db() -> None:
         conn.close()
 
 
+# Initialize the database on import so it works under both
+# `python app.py` and `gunicorn app:app`.
+init_db()
+
+
 # --------------------------------------------------------------------- #
-# Ollama client
+# LLM client (auto-detects Groq vs Ollama)
 # --------------------------------------------------------------------- #
-class OllamaError(Exception):
-    """Raised when the local Ollama service is unreachable or errors."""
+class LLMError(Exception):
+    """Raised when the LLM backend (Ollama or Groq) is unreachable or errors."""
 
 
 def ask_llm(
@@ -131,12 +147,19 @@ def ask_llm(
     max_tokens: int = 1500,
     json_mode: bool = False,
 ) -> str:
-    """Call the local Ollama chat endpoint and return the model's reply."""
+    """Call the LLM. Uses Groq if GROQ_API_KEY is set, otherwise local Ollama."""
     messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
 
+    if GROQ_API_KEY:
+        return _ask_groq(messages, max_tokens)
+    return _ask_ollama(messages, max_tokens, json_mode)
+
+
+def _ask_ollama(messages: list[dict[str, str]], max_tokens: int, json_mode: bool) -> str:
+    """Call the local Ollama chat endpoint."""
     payload: dict[str, Any] = {
         "model": OLLAMA_MODEL,
         "messages": messages,
@@ -156,13 +179,47 @@ def ask_llm(
         )
         resp.raise_for_status()
     except requests.exceptions.ConnectionError as exc:
-        raise OllamaError(
+        raise LLMError(
             "Could not connect to Ollama. Is it running? (`ollama serve`)"
         ) from exc
     except requests.exceptions.RequestException as exc:
-        raise OllamaError(f"Ollama error: {exc}") from exc
+        raise LLMError(f"Ollama error: {exc}") from exc
 
     return resp.json().get("message", {}).get("content", "")
+
+
+def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
+    """Call the Groq cloud chat-completions endpoint.
+
+    We intentionally do NOT use Groq's response_format=json_object here, because
+    that mode only permits a top-level JSON object, while several of our prompts
+    ask for a top-level JSON array. Our prompts already request JSON explicitly,
+    and parse_json_response() robustly extracts it from the raw text.
+    """
+    payload: dict[str, Any] = {
+        "model": GROQ_MODEL,
+        "messages": messages,
+        "temperature": MODEL_TEMPERATURE,
+        "top_p": MODEL_TOP_P,
+        "max_tokens": max_tokens,
+    }
+
+    try:
+        resp = requests.post(
+            GROQ_URL,
+            headers={
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=GROQ_TIMEOUT_SECONDS,
+        )
+        resp.raise_for_status()
+    except requests.exceptions.RequestException as exc:
+        raise LLMError(f"AI service error: {exc}") from exc
+
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
 
 
 # --------------------------------------------------------------------- #
@@ -406,7 +463,7 @@ def generate_summary(note_id: int):
     prompt = SUMMARY_PROMPT.format(content=note["content"][:NOTE_CONTEXT_CHARS])
     try:
         result = ask_llm(prompt, max_tokens=1200)
-    except OllamaError as exc:
+    except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 
     summary_part, topics_part = result, ""
@@ -437,7 +494,7 @@ def generate_questions(note_id: int):
     try:
         result = ask_llm(prompt, max_tokens=1500, json_mode=True)
         questions = as_list(parse_json_response(result))
-    except (OllamaError, ValueError):
+    except (LLMError, ValueError):
         return jsonify({"error": "Question generation failed. Please try again."}), 500
     return jsonify(questions)
 
@@ -457,7 +514,7 @@ def generate_flashcards(note_id: int):
             prompt, system=FLASHCARDS_SYSTEM, max_tokens=1500, json_mode=True
         )
         flashcards = as_list(parse_json_response(result))
-    except (OllamaError, ValueError) as exc:
+    except (LLMError, ValueError) as exc:
         print(f"Error generating flashcards: {exc}")
         return jsonify(
             {"error": "Flashcard generation failed. Please try again."}
@@ -479,7 +536,7 @@ def generate_mcq(note_id: int):
     try:
         result = ask_llm(prompt, max_tokens=1800, json_mode=True)
         mcqs = as_list(parse_json_response(result))
-    except (OllamaError, ValueError):
+    except (LLMError, ValueError):
         return jsonify({"error": "MCQ generation failed. Please try again."}), 500
 
     db = get_db()
@@ -565,7 +622,7 @@ def check_answer(note_id: int):
         evaluation = parse_json_response(result)
         if isinstance(evaluation, list):
             evaluation = evaluation[0] if evaluation else {}
-    except (OllamaError, ValueError):
+    except (LLMError, ValueError):
         return jsonify({"error": "Evaluation failed. Please try again."}), 500
     return jsonify(evaluation)
 
@@ -588,7 +645,7 @@ def chat_with_notes(note_id: int):
     )
     try:
         answer = ask_llm(prompt, system=CHAT_SYSTEM, max_tokens=800)
-    except OllamaError as exc:
+    except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 
     db = get_db()
@@ -619,6 +676,10 @@ def clear_chat_history(note_id: int):
     return jsonify({"success": True})
 
 
+# --------------------------------------------------------------------- #
+# Entrypoint
+# --------------------------------------------------------------------- #
 if __name__ == "__main__":
-    init_db()
-    app.run(debug=True, port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    app.run(debug=debug, host="0.0.0.0", port=port)

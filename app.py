@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import time
 from datetime import datetime
 from typing import Any
 
@@ -44,9 +46,13 @@ GROQ_MODEL = (os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b").strip()
 GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_TIMEOUT_SECONDS = 90
-# gpt-oss models "think" before answering, and that uses up tokens too,
-# so we never go below this limit or answers could be cut off.
-GROQ_MIN_MAX_TOKENS = 3000
+# Groq's free plan allows ~8,000 tokens per minute PER MODEL, and each request
+# counts (prompt tokens + max_tokens) against that. gpt-oss models "think"
+# before answering, so we add a small headroom to the caller's max_tokens
+# instead of reserving a huge amount (which used up the limit too fast).
+GROQ_EXTRA_TOKENS = 500
+# If every model is rate-limited, wait at most this long (seconds) and retry once.
+GROQ_MAX_RATE_LIMIT_WAIT = 40
 
 # Generation defaults
 DEFAULT_QUESTION_COUNT = 8
@@ -54,7 +60,7 @@ DEFAULT_FLASHCARD_COUNT = 6
 DEFAULT_MCQ_COUNT = 5
 
 # Context / token limits
-NOTE_CONTEXT_CHARS = 12000        # max note chars sent to the model
+NOTE_CONTEXT_CHARS = 8000 if GROQ_API_KEY else 12000   # max note chars sent to the model
 EVAL_CONTEXT_CHARS = 8000         # smaller window for answer evaluation
 OLLAMA_TIMEOUT_SECONDS = 300
 
@@ -194,6 +200,12 @@ def _ask_ollama(messages: list[dict[str, str]], max_tokens: int, json_mode: bool
     return resp.json().get("message", {}).get("content", "")
 
 
+def _retry_seconds(error_text: str) -> float:
+    """Read 'Please try again in 18.39s' from a Groq 429 message (default 20s)."""
+    match = re.search(r"try again in ([0-9.]+)s", error_text)
+    return float(match.group(1)) if match else 20.0
+
+
 def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
     """Call the Groq cloud chat-completions endpoint.
 
@@ -202,46 +214,69 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
     ask for a top-level JSON array. Our prompts already request JSON explicitly,
     and parse_json_response() robustly extracts it from the raw text.
 
-    If Groq rejects the model (retired / not found), the next model in
-    GROQ_FALLBACK_MODELS is tried automatically. Any other error is raised
-    with Groq's real message so it shows up on screen and in the logs.
+    Resilience on the free plan:
+      * model rejected (retired / not found) -> try the next model
+      * rate limit (429) -> try the next model (each model has its own
+        per-minute budget); if all are limited, wait a few seconds and retry once
+      * any other error -> raised with Groq's real message
     """
     models = [GROQ_MODEL] + [m for m in GROQ_FALLBACK_MODELS if m != GROQ_MODEL]
     last_error = "Groq request failed."
 
-    for model in models:
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "temperature": MODEL_TEMPERATURE,
-            "top_p": MODEL_TOP_P,
-            "max_tokens": max(max_tokens, GROQ_MIN_MAX_TOKENS),
-        }
+    for attempt in range(2):
+        rate_limited = False
+        shortest_wait: float | None = None
 
-        try:
-            resp = requests.post(
-                GROQ_URL,
-                headers={
-                    "Authorization": f"Bearer {GROQ_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=GROQ_TIMEOUT_SECONDS,
-            )
-        except requests.exceptions.RequestException as exc:
-            raise LLMError(f"AI service error: {exc}") from exc
+        for model in models:
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": MODEL_TEMPERATURE,
+                "top_p": MODEL_TOP_P,
+                "max_tokens": max_tokens + GROQ_EXTRA_TOKENS,
+            }
+            if model.startswith("openai/gpt-oss"):
+                # Less "thinking" = fewer tokens used and faster answers.
+                payload["reasoning_effort"] = "low"
 
-        if resp.ok:
-            data = resp.json()
-            message = data["choices"][0]["message"]
-            return message.get("content") or ""
+            try:
+                resp = requests.post(
+                    GROQ_URL,
+                    headers={
+                        "Authorization": f"Bearer {GROQ_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=GROQ_TIMEOUT_SECONDS,
+                )
+            except requests.exceptions.RequestException as exc:
+                raise LLMError(f"AI service error: {exc}") from exc
 
-        # Not OK: log Groq's real reason so it is visible in Render logs.
-        print("GROQ ERROR:", resp.status_code, model, resp.text, flush=True)
-        last_error = f"Groq {resp.status_code} (model: {model}): {resp.text[:300]}"
+            if resp.ok:
+                message = resp.json()["choices"][0]["message"]
+                return message.get("content") or ""
 
-        # Model problem -> try the next model. Anything else -> stop.
-        if resp.status_code in (400, 404) and "model" in resp.text.lower():
+            # Not OK: log Groq's real reason so it is visible in Render logs.
+            print("GROQ ERROR:", resp.status_code, model, resp.text, flush=True)
+            last_error = f"Groq {resp.status_code} (model: {model}): {resp.text[:300]}"
+
+            if resp.status_code == 429:
+                rate_limited = True
+                wait = _retry_seconds(resp.text)
+                shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
+                continue
+            if resp.status_code in (400, 404) and "model" in resp.text.lower():
+                continue
+            raise LLMError(last_error)
+
+        # Every model failed. If it was only rate limiting, wait once and retry.
+        if (
+            rate_limited
+            and attempt == 0
+            and shortest_wait is not None
+            and shortest_wait <= GROQ_MAX_RATE_LIMIT_WAIT
+        ):
+            time.sleep(shortest_wait + 1)
             continue
         break
 

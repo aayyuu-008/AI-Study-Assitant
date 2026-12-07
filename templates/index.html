@@ -89,13 +89,51 @@
   .flashcard-front, .flashcard-back { position: absolute; width: 100%; height: 100%; -webkit-backface-visibility: hidden; backface-visibility: hidden; border-radius: 14px; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; box-shadow: 0 6px 10px rgba(0,0,0,0.2); border: 1px solid var(--border); }
   .flashcard-front { background: var(--bg); color: var(--accent-light); font-weight: 600; font-size: 1.2rem; }
   .flashcard-back { background: linear-gradient(135deg, var(--accent), var(--accent-light)); color: white; transform: rotateY(180deg); font-size: 1rem; line-height: 1.5; }
+
+  /* Auth (login / sign-up) screen */
+  .auth-screen { display:none; position:fixed; inset:0; background: radial-gradient(circle at top right, #1a1425, #09090f); z-index:1000; align-items:center; justify-content:center; padding:20px; }
+  .auth-screen.active { display:flex; }
+  .auth-card { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 36px 32px; width: 100%; max-width: 400px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+  .auth-card h2 { margin:0 0 8px; font-family:'Poppins',sans-serif; font-size:1.6rem; text-align:center; }
+  .auth-card .sub { text-align:center; color:var(--muted); margin:0 0 24px; font-size:0.9rem; }
+  .auth-card input { margin-bottom:14px; }
+  .auth-card button.primary { width:100%; }
+  .auth-error { color:var(--bad); font-size:0.85rem; margin-bottom:12px; padding:10px 14px; background:rgba(244,63,94,0.1); border:1px solid rgba(244,63,94,0.3); border-radius:10px; display:none; }
+  .auth-toggle { text-align:center; margin-top:18px; font-size:0.85rem; color:var(--muted); }
+  .auth-toggle a { color:var(--accent-light); cursor:pointer; text-decoration:underline; }
+  .header-right { display:flex; align-items:center; gap:12px; }
+  .logout-btn { background: rgba(255,255,255,0.15); border:1px solid rgba(255,255,255,0.25); color:white; padding:8px 18px; border-radius:30px; cursor:pointer; font-size:0.85rem; font-weight:500; transition:background 0.2s; }
+  .logout-btn:hover { background: rgba(255,255,255,0.28); }
 </style>
 </head>
 <body>
 
-<header>
-  <h1>📚 AI Study Assistant</h1>
-  <p>Upload notes, understand, and practice — all in one place</p>
+<!-- Login / Sign-up screen -->
+<div class="auth-screen" id="authScreen">
+  <div class="auth-card">
+    <h2 id="authTitle">Sign Up</h2>
+    <p class="sub">Create an account to save your notes and progress</p>
+    <div class="auth-error" id="authError"></div>
+    <input type="text" id="nameInput" placeholder="Full name" style="display:none">
+    <input type="email" id="emailInput" placeholder="you@email.com">
+    <input type="password" id="passwordInput" placeholder="Password (min 6 characters)">
+    <button class="primary" id="authSubmitBtn">Create Account</button>
+    <div class="auth-toggle">
+      <span id="authToggleText">Already have an account?</span>
+      <a id="authToggleLink">Log in</a>
+    </div>
+  </div>
+</div>
+
+<header style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+  <div>
+    <h1>📚 AI Study Assistant</h1>
+    <p>Upload notes, understand, and practice — all in one place</p>
+  </div>
+  <div class="header-right" id="userBadge" style="display:none;">
+    <span style="font-size:0.9rem;">👤 <span id="userName"></span></span>
+    <button class="logout-btn" id="logoutBtn">Logout</button>
+  </div>
 </header>
 
 <div class="layout">
@@ -205,6 +243,10 @@ let selectedAnswers = {};
 
 async function api(url, opts={}) {
   const res = await fetch(url, opts);
+  if (res.status === 401) {
+    showAuthScreen();
+    throw new Error('Please log in to continue.');
+  }
   const text = await res.text();
   try {
     const data = JSON.parse(text);
@@ -215,6 +257,88 @@ async function api(url, opts={}) {
     throw new Error('Server error: ' + text);
   }
 }
+
+// ---- Authentication ----
+let isLoginMode = false;
+
+function showAuthScreen() {
+  document.getElementById('authScreen').classList.add('active');
+  document.getElementById('userBadge').style.display = 'none';
+}
+
+function showApp(name) {
+  document.getElementById('authScreen').classList.remove('active');
+  document.getElementById('userName').textContent = name;
+  document.getElementById('userBadge').style.display = 'flex';
+}
+
+async function checkAuth() {
+  try {
+    const res = await fetch('/api/me');
+    const data = await res.json();
+    if (data.logged_in) { showApp(data.name); showDashboard(); }
+    else { showAuthScreen(); }
+  } catch (e) { showAuthScreen(); }
+}
+
+function setLoginMode(login) {
+  isLoginMode = login;
+  document.getElementById('authTitle').textContent = login ? 'Log In' : 'Sign Up';
+  document.getElementById('authSubmitBtn').textContent = login ? 'Log In' : 'Create Account';
+  document.getElementById('nameInput').style.display = login ? 'none' : 'block';
+  document.getElementById('authToggleText').textContent = login ? "Don't have an account?" : 'Already have an account?';
+  document.getElementById('authToggleLink').textContent = login ? 'Sign up' : 'Log in';
+  document.getElementById('authError').style.display = 'none';
+}
+
+document.getElementById('authToggleLink').onclick = () => setLoginMode(!isLoginMode);
+
+document.getElementById('authSubmitBtn').onclick = async () => {
+  const email = document.getElementById('emailInput').value.trim();
+  const password = document.getElementById('passwordInput').value;
+  const errEl = document.getElementById('authError');
+  errEl.style.display = 'none';
+
+  if (!email || !password) {
+    errEl.textContent = 'Please fill in email and password.';
+    errEl.style.display = 'block'; return;
+  }
+
+  const btn = document.getElementById('authSubmitBtn');
+  btn.disabled = true; btn.textContent = 'Please wait...';
+
+  try {
+    let url = '/api/login', body = { email, password };
+    if (!isLoginMode) {
+      const name = document.getElementById('nameInput').value.trim();
+      if (name.length < 2) {
+        errEl.textContent = 'Please enter your name (at least 2 characters).';
+        errEl.style.display = 'block';
+        btn.disabled = false; btn.textContent = 'Create Account'; return;
+      }
+      url = '/api/register';
+      body = { name, email, password };
+    }
+    const res = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Something went wrong');
+    document.getElementById('emailInput').value = '';
+    document.getElementById('passwordInput').value = '';
+    document.getElementById('nameInput').value = '';
+    showApp(data.name);
+    showDashboard();
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = 'block';
+  }
+  btn.disabled = false;
+  btn.textContent = isLoginMode ? 'Log In' : 'Create Account';
+};
+
+document.getElementById('logoutBtn').onclick = async () => {
+  await fetch('/api/logout', { method: 'POST' });
+  showAuthScreen();
+};
 
 async function loadStats() {
   try {
@@ -526,7 +650,7 @@ async function sendChat() {
   } catch (e) { alert(e.message); }
 }
 
-showDashboard();
+checkAuth();
 </script>
 </body>
 </html>

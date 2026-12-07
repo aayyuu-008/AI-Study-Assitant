@@ -8,6 +8,10 @@ All data is stored in a local SQLite DB.
 AI backend auto-detects:
   - If GROQ_API_KEY is set  -> uses Groq cloud API (for deployment / fast inference)
   - Otherwise               -> uses local Ollama (for local dev, no API key needed)
+
+Authentication:
+  - Session-based login (Flask sessions + werkzeug password hashing)
+  - Each user only sees their own notes, quizzes, and chats
 """
 
 from __future__ import annotations
@@ -18,11 +22,13 @@ import re
 import sqlite3
 import time
 from datetime import datetime
+from functools import wraps
 from typing import Any
 
 import requests
-from flask import Flask, g, jsonify, render_template, request
+from flask import Flask, g, jsonify, render_template, request, session
 from pypdf import PdfReader
+from werkzeug.security import check_password_hash, generate_password_hash
 
 # --------------------------------------------------------------------- #
 # Configuration
@@ -48,9 +54,10 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_TIMEOUT_SECONDS = 90
 # Groq's free plan allows ~8,000 tokens per minute PER MODEL, and each request
 # counts (prompt tokens + max_tokens) against that. gpt-oss models "think"
-# before answering, so we add a small headroom to the caller's max_tokens
-# instead of reserving a huge amount (which used up the limit too fast).
-GROQ_EXTRA_TOKENS = 500
+# before answering, and those reasoning tokens count against max_tokens -- so
+# the old headroom of 500 left only enough room for 1 MCQ/flashcard instead of
+# 5. 2000 gives the model room to think AND emit the full JSON array.
+GROQ_EXTRA_TOKENS = 2000
 # If every model is rate-limited, wait at most this long (seconds) and retry once.
 GROQ_MAX_RATE_LIMIT_WAIT = 40
 
@@ -68,17 +75,31 @@ OLLAMA_TIMEOUT_SECONDS = 300
 MODEL_TEMPERATURE = 0.9
 MODEL_TOP_P = 0.9
 
+# Email format validation (e.g. you@email.com)
+EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+MIN_PASSWORD_LENGTH = 6
+
 app = Flask(__name__)
+# Secret key signs the session cookie. Set SECRET_KEY in production (Render).
+app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key-change-in-production")
 
 
 # --------------------------------------------------------------------- #
 # Database
 # --------------------------------------------------------------------- #
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    user_id INTEGER,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS summaries (
@@ -136,6 +157,10 @@ def init_db() -> None:
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.executescript(SCHEMA)
+        # Migration: add user_id column to existing notes tables that pre-date login.
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE notes ADD COLUMN user_id INTEGER")
         conn.commit()
     finally:
         conn.close()
@@ -144,6 +169,27 @@ def init_db() -> None:
 # Initialize the database on import so it works under both
 # `python app.py` and `gunicorn app:app`.
 init_db()
+
+
+# --------------------------------------------------------------------- #
+# Authentication helpers
+# --------------------------------------------------------------------- #
+def current_user():
+    """Return the logged-in user row, or None."""
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    return get_db().execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+
+
+def login_required(f):
+    """Reject the request with 401 if no user is logged in."""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if current_user() is None:
+            return jsonify({"error": "Please log in to continue."}), 401
+        return f(*args, **kwargs)
+    return wrapper
 
 
 # --------------------------------------------------------------------- #
@@ -236,8 +282,11 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
                 "max_tokens": max_tokens + GROQ_EXTRA_TOKENS,
             }
             if model.startswith("openai/gpt-oss"):
-                # Less "thinking" = fewer tokens used and faster answers.
-                payload["reasoning_effort"] = "low"
+                # "medium" (not "low"): low reasoning caused the model to
+                # shortcut and generate only 1 MCQ/flashcard instead of the
+                # requested count. medium follows the "create N items"
+                # instruction properly.
+                payload["reasoning_effort"] = "medium"
 
             try:
                 resp = requests.post(
@@ -318,13 +367,47 @@ def as_list(parsed: Any) -> list:
     return [parsed]
 
 
+def generate_list(
+    prompt: str,
+    system: str | None,
+    max_tokens: int,
+    expected_count: int,
+) -> list:
+    """Call the LLM, parse the JSON list, and retry once if too few items.
+
+    gpt-oss models sometimes return only 1 item despite being asked for N.
+    A single retry (with non-deterministic temperature) usually fixes it.
+    """
+    items: list = []
+    for attempt in range(2):
+        try:
+            result = ask_llm(
+                prompt, system=system, max_tokens=max_tokens, json_mode=True
+            )
+            items = as_list(parse_json_response(result))
+            if len(items) >= expected_count:
+                return items
+            if attempt == 0:
+                print(
+                    f"LLM returned {len(items)}/{expected_count} items. Retrying...",
+                    flush=True,
+                )
+        except (LLMError, ValueError):
+            if attempt == 1:
+                raise
+    return items
+
+
 # --------------------------------------------------------------------- #
 # Request helpers
 # --------------------------------------------------------------------- #
 def get_note_or_404(note_id: int):
-    """Return the note row, or a Flask 404 response tuple."""
+    """Return (note, None) for a note owned by the current user, else (None, error)."""
+    user = current_user()
+    if user is None:
+        return None, (jsonify({"error": "Please log in."}), 401)
     note = get_db().execute(
-        "SELECT * FROM notes WHERE id = ?", (note_id,)
+        "SELECT * FROM notes WHERE id = ? AND user_id = ?", (note_id, user["id"])
     ).fetchone()
     if note is None:
         return None, (jsonify({"error": "Note not found"}), 404)
@@ -363,9 +446,11 @@ IMPORTANT TOPICS:
 <topic1, topic2, topic3, ...>"""
 
 QUESTIONS_PROMPT = """\
+IMPORTANT: You MUST generate EXACTLY {count} practice questions. Generating fewer than {count} is unacceptable.
+
 Create {count} exam-style practice questions from these notes (mix of short & long answer type).
-Return only a JSON array, no other text. Format:
-[{{"question": "...", "type": "short/long", "answer_hint": "..."}}]
+Return ONLY a JSON array of {count} objects, no other text. Format:
+[{{"question": "...", "type": "short/long", "answer_hint": "..."}}, {{"question": "...", "type": "short/long", "answer_hint": "..."}}]
 NOTES:
 {content}"""
 
@@ -374,6 +459,8 @@ FLASHCARDS_SYSTEM = (
     "containing distinct flashcards."
 )
 FLASHCARDS_PROMPT = """\
+IMPORTANT: You MUST generate EXACTLY {count} flashcards. Generating fewer than {count} is unacceptable.
+
 Create exactly {count} flashcards from the notes below.
 Each flashcard MUST cover a DIFFERENT concept or term from the notes. Do not repeat the same concept twice.
 
@@ -389,8 +476,10 @@ NOTES:
 {content}"""
 
 MCQ_PROMPT = """\
+IMPORTANT: You MUST generate EXACTLY {count} multiple-choice questions. Generating fewer than {count} is unacceptable.
+
 Create {count} unique multiple-choice questions from these notes.
-Return ONLY a valid JSON array. Do NOT include any extra text or code blocks.
+Return ONLY a valid JSON array of {count} objects. Do NOT include any extra text or code blocks.
 
 Each object MUST have this exact format:
 {{"question": "...", "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...", "correct_option": "a", "explanation": "..."}}
@@ -414,6 +503,75 @@ CHAT_PROMPT = "NOTES:\n{content}\n\nSTUDENT'S QUESTION: {question}"
 
 
 # --------------------------------------------------------------------- #
+# Routes -- auth
+# --------------------------------------------------------------------- #
+@app.route("/api/me", methods=["GET"])
+def me():
+    """Tell the frontend whether someone is logged in."""
+    user = current_user()
+    if user is None:
+        return jsonify({"logged_in": False})
+    return jsonify(
+        {"logged_in": True, "id": user["id"], "name": user["name"], "email": user["email"]}
+    )
+
+
+@app.route("/api/register", methods=["POST"])
+def register():
+    data = request.get_json(silent=True) or {}
+    name = data.get("name", "").strip()
+    email = data.get("email", "").strip().lower()
+    password = data.get("password", "")
+
+    if len(name) < 2:
+        return jsonify({"error": "Please enter your name (at least 2 characters)."}), 400
+    if not EMAIL_RE.match(email):
+        return jsonify({"error": "Please enter a valid email, e.g. you@email.com."}), 400
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return jsonify(
+            {"error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters."}
+        ), 400
+
+    db = get_db()
+    if db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone():
+        return jsonify({"error": "An account with this email already exists."}), 400
+
+    cur = db.execute(
+        "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+        (name, email, generate_password_hash(password), datetime.now().isoformat()),
+    )
+    db.commit()
+    session.clear()
+    session["user_id"] = cur.lastrowid
+    return jsonify({"id": cur.lastrowid, "name": name, "email": email})
+
+
+@app.route("/api/login", methods=["POST"])
+def login():
+    data = request.get_json(silent=True) or {}
+    email = data.get("email", "").strip().lower()
+    password = data.get("password", "")
+
+    if not email or not password:
+        return jsonify({"error": "Please enter your email and password."}), 400
+
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    if user is None or not check_password_hash(user["password_hash"], password):
+        return jsonify({"error": "Invalid email or password."}), 401
+
+    session.clear()
+    session["user_id"] = user["id"]
+    return jsonify({"id": user["id"], "name": user["name"], "email": user["email"]})
+
+
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return jsonify({"success": True})
+
+
+# --------------------------------------------------------------------- #
 # Routes -- pages, stats, notes
 # --------------------------------------------------------------------- #
 @app.route("/")
@@ -422,14 +580,22 @@ def index():
 
 
 @app.route("/api/stats", methods=["GET"])
+@login_required
 def get_stats():
+    user = current_user()
     db = get_db()
-    total_notes = db.execute("SELECT COUNT(*) AS count FROM notes").fetchone()["count"]
+    total_notes = db.execute(
+        "SELECT COUNT(*) AS count FROM notes WHERE user_id = ?", (user["id"],)
+    ).fetchone()["count"]
     total_quizzes = db.execute(
-        "SELECT COUNT(*) AS count FROM quiz_attempts"
+        "SELECT COUNT(*) AS count FROM quiz_attempts qa "
+        "JOIN notes n ON qa.note_id = n.id WHERE n.user_id = ?",
+        (user["id"],),
     ).fetchone()["count"]
     total_chats = db.execute(
-        "SELECT COUNT(*) AS count FROM chat_history"
+        "SELECT COUNT(*) AS count FROM chat_history ch "
+        "JOIN notes n ON ch.note_id = n.id WHERE n.user_id = ?",
+        (user["id"],),
     ).fetchone()["count"]
     return jsonify(
         {
@@ -441,15 +607,19 @@ def get_stats():
 
 
 @app.route("/api/notes", methods=["GET"])
+@login_required
 def list_notes():
+    user = current_user()
     db = get_db()
     rows = db.execute(
-        "SELECT id, title, created_at FROM notes ORDER BY id DESC"
+        "SELECT id, title, created_at FROM notes WHERE user_id = ? ORDER BY id DESC",
+        (user["id"],),
     ).fetchall()
     return jsonify([dict(r) for r in rows])
 
 
 @app.route("/api/notes/<int:note_id>", methods=["GET"])
+@login_required
 def get_note(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -458,10 +628,12 @@ def get_note(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/delete", methods=["POST"])
+@login_required
 def delete_note(note_id: int):
+    user = current_user()
     db = get_db()
     note = db.execute(
-        "SELECT id FROM notes WHERE id = ?", (note_id,)
+        "SELECT id FROM notes WHERE id = ? AND user_id = ?", (note_id, user["id"])
     ).fetchone()
     if note is None:
         return jsonify({"error": "Note not found"}), 404
@@ -475,7 +647,9 @@ def delete_note(note_id: int):
 
 
 @app.route("/api/upload", methods=["POST"])
+@login_required
 def upload_note():
+    user = current_user()
     title = request.form.get("title", "").strip()
     content = request.form.get("text", "").strip()
     file = request.files.get("file")
@@ -505,8 +679,8 @@ def upload_note():
 
     db = get_db()
     cur = db.execute(
-        "INSERT INTO notes (title, content, created_at) VALUES (?, ?, ?)",
-        (title, content, datetime.now().isoformat()),
+        "INSERT INTO notes (title, content, user_id, created_at) VALUES (?, ?, ?, ?)",
+        (title, content, user["id"], datetime.now().isoformat()),
     )
     db.commit()
     return jsonify({"id": cur.lastrowid, "title": title})
@@ -516,6 +690,7 @@ def upload_note():
 # Routes -- AI generation
 # --------------------------------------------------------------------- #
 @app.route("/api/notes/<int:note_id>/summary", methods=["POST"])
+@login_required
 def generate_summary(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -543,6 +718,7 @@ def generate_summary(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/questions", methods=["POST"])
+@login_required
 def generate_questions(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -553,8 +729,7 @@ def generate_questions(note_id: int):
         count=count, content=note["content"][:NOTE_CONTEXT_CHARS]
     )
     try:
-        result = ask_llm(prompt, max_tokens=1500, json_mode=True)
-        questions = as_list(parse_json_response(result))
+        questions = generate_list(prompt, None, 2000, count)
     except LLMError as exc:
         print(f"Error generating questions: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -565,6 +740,7 @@ def generate_questions(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/flashcards", methods=["POST"])
+@login_required
 def generate_flashcards(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -575,10 +751,7 @@ def generate_flashcards(note_id: int):
         count=count, content=note["content"][:NOTE_CONTEXT_CHARS]
     )
     try:
-        result = ask_llm(
-            prompt, system=FLASHCARDS_SYSTEM, max_tokens=1500, json_mode=True
-        )
-        flashcards = as_list(parse_json_response(result))
+        flashcards = generate_list(prompt, FLASHCARDS_SYSTEM, 2000, count)
     except LLMError as exc:
         print(f"Error generating flashcards: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -591,6 +764,7 @@ def generate_flashcards(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/mcq", methods=["POST"])
+@login_required
 def generate_mcq(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -602,8 +776,7 @@ def generate_mcq(note_id: int):
     )
 
     try:
-        result = ask_llm(prompt, max_tokens=1800, json_mode=True)
-        mcqs = as_list(parse_json_response(result))
+        mcqs = generate_list(prompt, None, 2500, count)
     except LLMError as exc:
         print(f"Error generating MCQs: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -640,7 +813,12 @@ def generate_mcq(note_id: int):
 # Routes -- quiz & answer evaluation
 # --------------------------------------------------------------------- #
 @app.route("/api/notes/<int:note_id>/quiz/submit", methods=["POST"])
+@login_required
 def submit_quiz(note_id: int):
+    note, error = get_note_or_404(note_id)
+    if error:
+        return error
+
     body = request.get_json(silent=True) or {}
     answers = body.get("answers", {})
 
@@ -675,6 +853,7 @@ def submit_quiz(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/check_answer", methods=["POST"])
+@login_required
 def check_answer(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -707,6 +886,7 @@ def check_answer(note_id: int):
 # Routes -- chatbot
 # --------------------------------------------------------------------- #
 @app.route("/api/notes/<int:note_id>/chat", methods=["POST"])
+@login_required
 def chat_with_notes(note_id: int):
     note, error = get_note_or_404(note_id)
     if error:
@@ -734,7 +914,12 @@ def chat_with_notes(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/chat/history", methods=["GET"])
+@login_required
 def chat_history_route(note_id: int):
+    note, error = get_note_or_404(note_id)
+    if error:
+        return error
+
     db = get_db()
     rows = db.execute(
         "SELECT question, answer, created_at FROM chat_history "
@@ -745,7 +930,12 @@ def chat_history_route(note_id: int):
 
 
 @app.route("/api/notes/<int:note_id>/chat/clear", methods=["POST"])
+@login_required
 def clear_chat_history(note_id: int):
+    note, error = get_note_or_404(note_id)
+    if error:
+        return error
+
     db = get_db()
     db.execute("DELETE FROM chat_history WHERE note_id = ?", (note_id,))
     db.commit()

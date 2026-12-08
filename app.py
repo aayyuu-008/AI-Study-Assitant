@@ -367,6 +367,23 @@ def as_list(parsed: Any) -> list:
     return [parsed]
 
 
+def _summarize_covered(items: list) -> str:
+    """Build a 'do not repeat' summary from already-generated items."""
+    if not items:
+        return ""
+    lines = ["IMPORTANT - Already generated (do NOT repeat or paraphrase these):"]
+    for idx, item in enumerate(items, 1):
+        if isinstance(item, dict):
+            if "term" in item:
+                lines.append(f"{idx}. Term: {item.get('term', '?')}")
+            elif "question" in item:
+                q = str(item.get("question", "?"))
+                lines.append(f"{idx}. Question: {q[:100]}")
+            else:
+                lines.append(f"{idx}. {str(item)[:100]}")
+    return "\n".join(lines) + "\n\nYou MUST generate a DIFFERENT item that is NOT similar to any of the above."
+
+
 def generate_items_one_by_one(
     single_prompt: str,
     system: str | None,
@@ -381,12 +398,18 @@ def generate_items_one_by_one(
     separate calls (one per item) sidesteps that entirely -- each call produces
     exactly 1 item, so we always end up with N.
 
+    To avoid duplicates, each call is told what was already generated and
+    instructed to pick a DIFFERENT concept.
+
     Rate-limit 429s are handled by the retry logic in _ask_groq, which falls
     back to the other gpt-oss model (each has its own per-minute budget).
     """
     items: list = []
     for i in range(count):
-        prompt = single_prompt.format(index=i + 1, count=count, content=content)
+        covered = _summarize_covered(items)
+        prompt = single_prompt.format(
+            index=i + 1, count=count, content=content, covered=covered
+        )
         try:
             result = ask_llm(
                 prompt, system=system, max_tokens=max_tokens_per_item, json_mode=True
@@ -498,7 +521,7 @@ NOTES:
 QUESTION_SINGLE_PROMPT = """\
 Generate ONE exam-style practice question (question {index} of {count}) from these notes.
 Mix of short and long answer types.
-
+{covered}
 Return ONLY a JSON array containing exactly ONE object:
 [{{"question": "...", "type": "short/long", "answer_hint": "..."}}]
 
@@ -508,7 +531,7 @@ NOTES:
 FLASHCARD_SINGLE_PROMPT = """\
 Generate ONE flashcard (flashcard {index} of {count}) from the notes below.
 Cover a distinct concept or term.
-
+{covered}
 Return ONLY a JSON array containing exactly ONE object:
 [{{"term": "...", "definition": "..."}}]
 
@@ -517,7 +540,7 @@ NOTES:
 
 MCQ_SINGLE_PROMPT = """\
 Generate ONE multiple-choice question (question {index} of {count}) from these notes.
-
+{covered}
 Return ONLY a valid JSON array containing exactly ONE object:
 [{{"question": "...", "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...", "correct_option": "a", "explanation": "..."}}]
 

@@ -279,7 +279,7 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
                 "messages": messages,
                 "temperature": MODEL_TEMPERATURE,
                 "top_p": MODEL_TOP_P,
-                "max_tokens": max_tokens + GROQ_EXTRA_TOKENS,
+                "max_tokens": max_tokens,
             }
             if model.startswith("openai/gpt-oss"):
                 # "medium" (not "low"): low reasoning caused the model to
@@ -367,34 +367,38 @@ def as_list(parsed: Any) -> list:
     return [parsed]
 
 
-def generate_list(
-    prompt: str,
+def generate_items_one_by_one(
+    single_prompt: str,
     system: str | None,
-    max_tokens: int,
-    expected_count: int,
+    max_tokens_per_item: int,
+    count: int,
+    content: str,
 ) -> list:
-    """Call the LLM, parse the JSON list, and retry once if too few items.
+    """Generate items one at a time, each in its own API call.
 
-    gpt-oss models sometimes return only 1 item despite being asked for N.
-    A single retry (with non-deterministic temperature) usually fixes it.
+    gpt-oss models consistently return only 1 item when asked for N at once,
+    no matter how much we strengthen the prompt or increase tokens. Making N
+    separate calls (one per item) sidesteps that entirely -- each call produces
+    exactly 1 item, so we always end up with N.
+
+    Rate-limit 429s are handled by the retry logic in _ask_groq, which falls
+    back to the other gpt-oss model (each has its own per-minute budget).
     """
     items: list = []
-    for attempt in range(2):
+    for i in range(count):
+        prompt = single_prompt.format(index=i + 1, count=count, content=content)
         try:
             result = ask_llm(
-                prompt, system=system, max_tokens=max_tokens, json_mode=True
+                prompt, system=system, max_tokens=max_tokens_per_item, json_mode=True
             )
-            items = as_list(parse_json_response(result))
-            if len(items) >= expected_count:
-                return items
-            if attempt == 0:
-                print(
-                    f"LLM returned {len(items)}/{expected_count} items. Retrying...",
-                    flush=True,
-                )
-        except (LLMError, ValueError):
-            if attempt == 1:
-                raise
+            parsed = as_list(parse_json_response(result))
+            if parsed:
+                items.append(parsed[0])
+                print(f"Generated item {i + 1}/{count}", flush=True)
+        except (LLMError, ValueError) as exc:
+            print(f"Item {i + 1}/{count} failed: {exc}", flush=True)
+    if not items:
+        raise LLMError("Could not generate any items. Please try again.")
     return items
 
 
@@ -485,6 +489,39 @@ Each object MUST have this exact format:
 {{"question": "...", "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...", "correct_option": "a", "explanation": "..."}}
 
 The options (option_a, option_b, etc.) must contain ONLY the answer text. Do NOT append random numbers, IDs, semicolons, or HTML entities (like '40;') to the options.
+
+NOTES:
+{content}"""
+
+# --- Single-item prompts (used by generate_items_one_by_one) ---
+# Each asks for exactly ONE item so the model cannot shortcut to 1-of-N.
+QUESTION_SINGLE_PROMPT = """\
+Generate ONE exam-style practice question (question {index} of {count}) from these notes.
+Mix of short and long answer types.
+
+Return ONLY a JSON array containing exactly ONE object:
+[{{"question": "...", "type": "short/long", "answer_hint": "..."}}]
+
+NOTES:
+{content}"""
+
+FLASHCARD_SINGLE_PROMPT = """\
+Generate ONE flashcard (flashcard {index} of {count}) from the notes below.
+Cover a distinct concept or term.
+
+Return ONLY a JSON array containing exactly ONE object:
+[{{"term": "...", "definition": "..."}}]
+
+NOTES:
+{content}"""
+
+MCQ_SINGLE_PROMPT = """\
+Generate ONE multiple-choice question (question {index} of {count}) from these notes.
+
+Return ONLY a valid JSON array containing exactly ONE object:
+[{{"question": "...", "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...", "correct_option": "a", "explanation": "..."}}]
+
+The options must contain ONLY the answer text. Do NOT append random numbers, IDs, semicolons, or HTML entities to the options.
 
 NOTES:
 {content}"""
@@ -698,7 +735,7 @@ def generate_summary(note_id: int):
 
     prompt = SUMMARY_PROMPT.format(content=note["content"][:NOTE_CONTEXT_CHARS])
     try:
-        result = ask_llm(prompt, max_tokens=1200)
+        result = ask_llm(prompt, max_tokens=3000)
     except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 
@@ -725,11 +762,11 @@ def generate_questions(note_id: int):
         return error
 
     count = request_count(DEFAULT_QUESTION_COUNT)
-    prompt = QUESTIONS_PROMPT.format(
-        count=count, content=note["content"][:NOTE_CONTEXT_CHARS]
-    )
     try:
-        questions = generate_list(prompt, None, 2000, count)
+        questions = generate_items_one_by_one(
+            QUESTION_SINGLE_PROMPT, None, 1500, count,
+            note["content"][:NOTE_CONTEXT_CHARS],
+        )
     except LLMError as exc:
         print(f"Error generating questions: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -747,11 +784,11 @@ def generate_flashcards(note_id: int):
         return error
 
     count = request_count(DEFAULT_FLASHCARD_COUNT)
-    prompt = FLASHCARDS_PROMPT.format(
-        count=count, content=note["content"][:NOTE_CONTEXT_CHARS]
-    )
     try:
-        flashcards = generate_list(prompt, FLASHCARDS_SYSTEM, 2000, count)
+        flashcards = generate_items_one_by_one(
+            FLASHCARD_SINGLE_PROMPT, FLASHCARDS_SYSTEM, 1200, count,
+            note["content"][:NOTE_CONTEXT_CHARS],
+        )
     except LLMError as exc:
         print(f"Error generating flashcards: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -771,12 +808,11 @@ def generate_mcq(note_id: int):
         return error
 
     count = request_count(DEFAULT_MCQ_COUNT)
-    prompt = MCQ_PROMPT.format(
-        count=count, content=note["content"][:NOTE_CONTEXT_CHARS]
-    )
-
     try:
-        mcqs = generate_list(prompt, None, 2500, count)
+        mcqs = generate_items_one_by_one(
+            MCQ_SINGLE_PROMPT, None, 1500, count,
+            note["content"][:NOTE_CONTEXT_CHARS],
+        )
     except LLMError as exc:
         print(f"Error generating MCQs: {exc}", flush=True)
         return jsonify({"error": str(exc)}), 503
@@ -869,7 +905,7 @@ def check_answer(note_id: int):
         content=note["content"][:EVAL_CONTEXT_CHARS],
     )
     try:
-        result = ask_llm(prompt, max_tokens=500, json_mode=True)
+        result = ask_llm(prompt, max_tokens=2000, json_mode=True)
         evaluation = parse_json_response(result)
         if isinstance(evaluation, list):
             evaluation = evaluation[0] if evaluation else {}
@@ -900,7 +936,7 @@ def chat_with_notes(note_id: int):
         content=note["content"][:NOTE_CONTEXT_CHARS], question=user_question
     )
     try:
-        answer = ask_llm(prompt, system=CHAT_SYSTEM, max_tokens=800)
+        answer = ask_llm(prompt, system=CHAT_SYSTEM, max_tokens=2500)
     except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 

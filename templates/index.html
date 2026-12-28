@@ -28,7 +28,7 @@
   header h1 { margin:0; font-size: 1.7rem; font-family: 'Poppins', sans-serif; font-weight: 700; letter-spacing: -0.4px; }
   header p { margin: 6px 0 0; opacity: .8; font-size: .95rem; font-weight: 300; color: var(--muted); }
 
-  .layout { display: flex; min-height: calc(100vh - 120px); gap: 24px; padding: 24px; }
+  .layout { display: flex; min-height: calc(100vh - 96px); gap: 24px; padding: 16px 24px 80px 24px; }
   nav { width: 300px; background: var(--card); padding: 24px; border-radius: 20px; border: 1px solid var(--border); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.5); height: fit-content; position: sticky; top: 24px; }
   nav h3 { color: var(--accent); font-size: .8rem; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 12px; font-weight: 600;}
 
@@ -149,14 +149,31 @@
   .logout-btn { background: transparent; border:1px solid var(--border-strong); color:var(--muted); padding:7px 16px; border-radius:8px; cursor:pointer; font-size:0.83rem; font-weight:500; transition:all 0.18s var(--ease); }
   .logout-btn:hover { background: rgba(239, 68, 68, 0.1); border-color: var(--accent); color: var(--accent-light); }
 
+  /* Compact merged brand card (title + welcome + tagline) -- replaces the
+     old full-width header and the large welcome card. Centered in <main>. */
+  .brand-card { background: var(--card); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 12px; padding: 12px 22px; margin: 0 auto 22px auto; max-width: 540px; text-align: center; box-shadow: var(--shadow-md); }
+  .brand-card h1 { margin: 0; font-size: 1.2rem; font-family: 'Poppins', sans-serif; font-weight: 700; letter-spacing: -0.3px; color: var(--text); }
+  .brand-card h2 { margin: 3px 0 0; font-size: 0.9rem; font-family: 'Inter', sans-serif; font-weight: 500; color: var(--muted); }
+  .brand-card p { margin: 5px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+
+  /* Fixed bottom-right user badge (replaces the badge that used to live in
+     the header). Position:fixed so it stays in the corner; .layout has
+     padding-bottom: 80px so content never sits underneath it. */
+  .user-badge-fixed { position: fixed; bottom: 16px; right: 16px; z-index: 100; display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--border-strong); border-radius: 30px; padding: 7px 7px 7px 14px; box-shadow: var(--shadow-md); }
+  .user-badge-fixed .user-name { font-size: 0.83rem; color: var(--text); font-weight: 500; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+
   /* Mobile responsive */
   @media (max-width: 768px) {
-    .layout { flex-direction: column; padding: 16px; }
+    .layout { flex-direction: column; padding: 12px 12px 90px 12px; gap: 16px; }
     nav { width: 100%; position: static; }
-    header { padding: 20px 16px; }
-    header h1 { font-size: 1.5rem; }
     .card { padding: 16px; }
     .flashcards-result { justify-content: center; }
+    .brand-card { padding: 10px 16px; margin-bottom: 16px; }
+    .brand-card h1 { font-size: 1.05rem; }
+    .brand-card h2 { font-size: 0.82rem; }
+    .brand-card p { font-size: 0.75rem; }
+    .user-badge-fixed { bottom: 12px; right: 12px; padding: 6px 6px 6px 12px; }
+    .user-badge-fixed .user-name { max-width: 110px; font-size: 0.78rem; }
   }
 </style>
 </head>
@@ -179,16 +196,11 @@
   </div>
 </div>
 
-<header style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-  <div>
-    <h1>📚 AI Study Assistant</h1>
-    <p>Upload notes, understand, and practice — all in one place</p>
-  </div>
-  <div class="header-right" id="userBadge" style="display:none;">
-    <span style="font-size:0.9rem;">👤 <span id="userName"></span></span>
-    <button class="logout-btn" id="logoutBtn">Logout</button>
-  </div>
-</header>
+<!-- Fixed bottom-right user badge (moved out of the old header) -->
+<div class="user-badge-fixed" id="userBadge" style="display:none;">
+  <span class="user-name">👤 <span id="userName"></span></span>
+  <button class="logout-btn" id="logoutBtn">Logout</button>
+</div>
 
 <div class="layout">
   <nav>
@@ -210,9 +222,12 @@
   <main>
     <!-- DASHBOARD VIEW -->
     <div id="dashboard">
-      <div class="card" style="text-align: center; margin-bottom: 30px; border-top: 3px solid var(--accent);">
-        <h2 style="margin: 0; font-family: 'Poppins', sans-serif; color: var(--text); font-weight: 700;">Welcome back! 👋</h2>
-        <p style="color: var(--muted); margin-top: 12px; font-size: 1rem;">Upload your study material to generate summaries, flashcards, quizzes, and more.</p>
+      <!-- Compact merged brand card: title + welcome + tagline (replaces the
+           old full-width header AND the old large welcome card) -->
+      <div class="brand-card">
+        <h1>📚 AI Study Assistant</h1>
+        <h2>Welcome back! 👋</h2>
+        <p>Upload your study material to generate summaries, flashcards, quizzes, and more.</p>
       </div>
 
       <div class="dashboard-grid">

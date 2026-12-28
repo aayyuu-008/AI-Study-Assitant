@@ -28,7 +28,7 @@
   header h1 { margin:0; font-size: 1.7rem; font-family: 'Poppins', sans-serif; font-weight: 700; letter-spacing: -0.4px; }
   header p { margin: 6px 0 0; opacity: .8; font-size: .95rem; font-weight: 300; color: var(--muted); }
 
-  .layout { display: flex; min-height: calc(100vh - 96px); gap: 24px; padding: 16px 24px 80px 24px; }
+  .layout { display: flex; min-height: calc(100vh - 96px); gap: 24px; padding: 16px 24px 80px 24px; max-width: 1400px; margin: 0 auto; }
   nav { width: 300px; background: var(--card); padding: 24px; border-radius: 20px; border: 1px solid var(--border); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.5); height: fit-content; position: sticky; top: 24px; }
   nav h3 { color: var(--accent); font-size: .8rem; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 12px; font-weight: 600;}
 
@@ -39,7 +39,7 @@
   .delete-note-btn { background: transparent; border: none; color: var(--bad); cursor: pointer; font-size: 1rem; padding: 0 5px; opacity: 0.7; transition: opacity 0.2s; }
   .delete-note-btn:hover { opacity: 1; transform: scale(1.2); }
 
-  main { flex: 1; max-width: 900px; }
+  main { flex: 1; min-width: 0; }
   .tabs { display: flex; gap: 8px; margin-bottom: 24px; flex-wrap: wrap; }
   .tab-btn { background: var(--card); border: 1px solid var(--border); color: var(--muted); padding: 9px 18px; border-radius: 10px; cursor: pointer; font-size: .85rem; font-weight: 500; transition: all 0.18s var(--ease); }
   .tab-btn:hover { background: var(--card-hover); border-color: var(--border-strong); color: var(--text); }
@@ -80,18 +80,39 @@
   .upload-box { background: var(--bg); border: 1px dashed var(--border); padding: 16px; border-radius: 14px; margin-bottom: 12px; }
 
   /* Dashboard Styles */
-  .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 30px; }
-  .stat-card { background: var(--card); padding: 22px; border-radius: 14px; border: 1px solid var(--border); text-align: center; box-shadow: var(--shadow-sm); transition: all 0.2s var(--ease); animation: staggerIn 0.35s var(--ease) backwards; }
+  .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 28px; }
+  .stat-card { background: var(--card); padding: 16px 14px; border-radius: 14px; border: 1px solid var(--border); text-align: center; box-shadow: var(--shadow-sm); transition: all 0.2s var(--ease); animation: staggerIn 0.35s var(--ease) backwards; }
   .stat-card:nth-child(1) { animation-delay: 0.05s; }
   .stat-card:nth-child(2) { animation-delay: 0.1s; }
   .stat-card:nth-child(3) { animation-delay: 0.15s; }
   .stat-card:hover { transform: translateY(-3px); border-color: var(--border-strong); box-shadow: var(--shadow-md); }
-  .stat-card h2 { font-size: 2.2rem; margin: 0; color: var(--accent); font-family: 'Poppins', sans-serif; font-weight: 700; }
-  .stat-card p { margin: 6px 0 0; color: var(--muted); font-size: .85rem; font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat-card .stat-icon { font-size: 1.15rem; margin-bottom: 4px; opacity: 0.9; }
+  .stat-card h2 { font-size: 1.8rem; margin: 0; color: var(--accent); font-family: 'Poppins', sans-serif; font-weight: 700; }
+  .stat-card p { margin: 4px 0 0; color: var(--muted); font-size: .78rem; font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; }
+
+  /* Features row ("What you can do") */
+  .features-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 28px; }
+  .feature-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 12px; text-align: center; cursor: pointer; transition: all 0.18s var(--ease); }
+  .feature-card:hover { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 4px 14px rgba(239, 68, 68, 0.18); }
+  .feature-card .feature-icon { font-size: 1.4rem; margin-bottom: 6px; }
+  .feature-card .feature-title { font-size: 0.86rem; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+  .feature-card .feature-desc { font-size: 0.74rem; color: var(--muted); line-height: 1.4; margin: 0; }
+
+  /* Section heading (used for "What you can do" and "Recent Notes") */
+  .section-heading { color: var(--accent); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; margin: 0 0 14px; font-weight: 600; }
+
+  /* Recent notes grid + clickable card hover */
+  #recentNotesList { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
   .recent-note-card { background: var(--card); padding: 18px; border-radius: 12px; border: 1px solid var(--border); cursor: pointer; transition: all 0.18s var(--ease); animation: staggerIn 0.3s var(--ease) backwards; }
-  .recent-note-card:hover { border-color: var(--border-strong); transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .recent-note-card:hover { border-color: var(--accent); transform: translateY(-3px); box-shadow: 0 4px 14px rgba(239, 68, 68, 0.18); }
   .recent-note-card h4 { margin: 0; font-size: 1.05rem; color: var(--text); font-weight: 600; }
   .recent-note-card p { margin: 6px 0 0; font-size: 0.78rem; color: var(--accent-light); font-weight: 500; }
+
+  /* Friendly empty state for Recent Notes */
+  .empty-state { grid-column: 1 / -1; text-align: center; padding: 36px 20px; background: var(--card); border: 1px dashed var(--border-strong); border-radius: 12px; }
+  .empty-state .empty-icon { font-size: 2.2rem; margin-bottom: 10px; opacity: 0.75; }
+  .empty-state .empty-msg { color: var(--muted); font-size: 0.9rem; margin: 0 0 16px; }
+  .empty-state button { margin-top: 0; }
 
   /* Flashcard 3D Flip Styles */
   .flashcard-container { width: 100%; max-width: 320px; height: 200px; perspective: 1200px; margin: 0 auto 20px auto; animation: staggerIn 0.4s var(--ease) backwards; }
@@ -150,8 +171,9 @@
   .logout-btn:hover { background: rgba(239, 68, 68, 0.1); border-color: var(--accent); color: var(--accent-light); }
 
   /* Compact merged brand card (title + welcome + tagline) -- replaces the
-     old full-width header and the large welcome card. Centered in <main>. */
-  .brand-card { background: var(--card); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 12px; padding: 12px 22px; margin: 0 auto 22px auto; max-width: 540px; text-align: center; box-shadow: var(--shadow-md); }
+     old full-width header and the large welcome card. Spans full width of
+     <main> so it lines up with the stats row below. */
+  .brand-card { background: var(--card); border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 12px; padding: 12px 22px; margin: 0 0 22px 0; text-align: center; box-shadow: var(--shadow-md); }
   .brand-card h1 { margin: 0; font-size: 1.2rem; font-family: 'Poppins', sans-serif; font-weight: 700; letter-spacing: -0.3px; color: var(--text); }
   .brand-card h2 { margin: 3px 0 0; font-size: 0.9rem; font-family: 'Inter', sans-serif; font-weight: 500; color: var(--muted); }
   .brand-card p { margin: 5px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
@@ -172,9 +194,37 @@
     .brand-card h1 { font-size: 1.05rem; }
     .brand-card h2 { font-size: 0.82rem; }
     .brand-card p { font-size: 0.75rem; }
+    .features-grid { grid-template-columns: repeat(2, 1fr); }
     .user-badge-fixed { bottom: 12px; right: 12px; padding: 6px 6px 6px 12px; }
     .user-badge-fixed .user-name { max-width: 110px; font-size: 0.78rem; }
   }
+
+  .tabs { position: sticky; top: 0; z-index: 50; padding: 10px 0; background: rgba(10,10,10,.96); backdrop-filter: blur(10px); }
+  .layout { padding-bottom: 120px; }
+  .summary-content { max-width: 75ch; line-height: 1.75; overflow-wrap: anywhere; }
+  .summary-content h1,.summary-content h2,.summary-content h3 { margin: 1.5em 0 .55em; line-height:1.3; }
+  .summary-content p { margin: 0 0 1.15em; }
+  .summary-content li { margin: 0 0 .8em; padding-left:.2em; }
+  .summary-content ul,.summary-content ol { padding-left:1.5em; margin: .5em 0 1.25em; }
+  code.inline-code { font-family: ui-monospace,SFMono-Regular,Consolas,monospace; background:#252525; color:#fca5a5; border:1px solid #3a3a3a; border-radius:4px; padding:1px 5px; font-size:.9em; overflow-wrap:anywhere; }
+  .regenerate-btn { padding:6px 12px !important; font-size:.78rem !important; margin-top:0 !important; background:transparent !important; box-shadow:none !important; border:1px solid var(--blue) !important; color:var(--blue-light) !important; }
+  .mcq-progress { color:var(--muted); font-size:.86rem; margin:14px 0 4px; }
+  .option { user-select:none; }
+  .option.selected { border:2px solid var(--blue); background:rgba(37,99,235,.2); color:#bfdbfe; padding:10px 15px; }
+  .flashcards-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+  .flashcard-container { height:160px; max-width:none; margin:0; }
+  .flashcard-front,.flashcard-back { padding:16px; }
+  .flashcard-back { background:linear-gradient(150deg,#3b1d28,#5b2636); font-size:.84rem; align-items:flex-start; text-align:left; overflow:hidden; }
+  .flashcard-back .flashcard-answer { width:100%; max-height:125px; overflow-y:auto; padding:3px 2px 12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .flashcard.flipped .flashcard-front { background:linear-gradient(150deg,#202b3b,#172033); }
+  .flashcard:focus-visible { outline:2px solid var(--blue-light); outline-offset:4px; border-radius:14px; }
+  .study-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:14px 0; }
+  .study-card-wrap { max-width:620px; height:300px; margin:18px auto; }
+  .study-card-wrap .flashcard-front { font-size:1.5rem; }
+  .study-card-wrap .flashcard-back .flashcard-answer { max-height:245px; font-size:1rem; }
+  @media (max-width: 900px) { .flashcards-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width: 560px) { .flashcards-grid { grid-template-columns:1fr; } .flashcard-container { height:150px; } }
+
 </style>
 </head>
 <body>
@@ -232,21 +282,53 @@
 
       <div class="dashboard-grid">
         <div class="stat-card">
+          <div class="stat-icon">📚</div>
           <h2 id="statNotes">0</h2>
           <p>Total Notes</p>
         </div>
         <div class="stat-card">
+          <div class="stat-icon">✅</div>
           <h2 id="statQuizzes">0</h2>
           <p>Quizzes Taken</p>
         </div>
         <div class="stat-card">
+          <div class="stat-icon">💬</div>
           <h2 id="statChats">0</h2>
           <p>AI Chats</p>
         </div>
       </div>
 
-      <h3 style="color: var(--accent); margin-bottom: 16px;">Recent Notes</h3>
-      <div id="recentNotesList" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;"></div>
+      <h3 class="section-heading">What you can do</h3>
+      <div class="features-grid">
+        <div class="feature-card" data-feature="summary" role="button" tabindex="0">
+          <div class="feature-icon">📝</div>
+          <p class="feature-title">Summary</p>
+          <p class="feature-desc">Key points at a glance</p>
+        </div>
+        <div class="feature-card" data-feature="questions" role="button" tabindex="0">
+          <div class="feature-icon">❓</div>
+          <p class="feature-title">Questions</p>
+          <p class="feature-desc">Practice exam-style answers</p>
+        </div>
+        <div class="feature-card" data-feature="mcq" role="button" tabindex="0">
+          <div class="feature-icon">📋</div>
+          <p class="feature-title">MCQs</p>
+          <p class="feature-desc">Test yourself with quizzes</p>
+        </div>
+        <div class="feature-card" data-feature="flashcards" role="button" tabindex="0">
+          <div class="feature-icon">🎴</div>
+          <p class="feature-title">Flashcards</p>
+          <p class="feature-desc">Memorize terms fast</p>
+        </div>
+        <div class="feature-card" data-feature="chat" role="button" tabindex="0">
+          <div class="feature-icon">💬</div>
+          <p class="feature-title">Ask My Notes</p>
+          <p class="feature-desc">Chat with your material</p>
+        </div>
+      </div>
+
+      <h3 class="section-heading">Recent Notes</h3>
+      <div id="recentNotesList"></div>
     </div>
 
     <!-- WORKSPACE VIEW -->
@@ -276,8 +358,9 @@
       <div class="panel" id="panel-mcq">
         <div class="card">
           <button class="primary" id="genMcqBtn">Generate MCQ Quiz</button>
-          <button class="primary" id="submitQuizBtn" style="display:none; margin-left:10px;">Submit Quiz</button>
           <div id="mcqResult" style="margin-top:16px"></div>
+          <div id="mcqProgress" class="mcq-progress"></div>
+          <button class="primary" id="submitQuizBtn" style="display:none;">Submit Quiz</button>
           <div id="quizScore" style="margin-top:16px"></div>
         </div>
       </div>
@@ -306,6 +389,8 @@
   </main>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
 <script>
 let currentNoteId = null;
 let currentMcqs = [];
@@ -316,6 +401,101 @@ let selectedAnswers = {};
 // (questions, options, flashcards, answers) MUST be passed through this
 // before being inserted into innerHTML. Without it, a malicious note or a
 // hallucinated <script> tag from the model could execute in the browser.
+
+let flashcardData = [];
+let studyIndex = 0;
+let studyOrder = [];
+function inlineCodeText(value) {
+  const raw = value == null ? '' : String(value);
+  return raw.split(/(`[^`\n]+`)/g).map(part =>
+    part.startsWith('`') && part.endsWith('`')
+      ? `<code class="inline-code">${escapeHtml(part.slice(1,-1))}</code>`
+      : escapeHtml(part)
+  ).join('');
+}
+function renderSummaryMarkdown(value) {
+  const source = String(value || '');
+  const rendered = window.marked
+    ? marked.parse(source, { breaks:true, gfm:true })
+    : `<p>${escapeHtml(source).replace(/\n/g,'<br>')}</p>`;
+  return DOMPurify.sanitize(rendered, {
+    USE_PROFILES: { html:true },
+    ALLOWED_TAGS: ['p','br','strong','em','b','i','h1','h2','h3','h4','ul','ol','li','blockquote','code','pre','a','hr'],
+    ALLOWED_ATTR: ['href','title']
+  });
+}
+function updateMcqProgress() {
+  const total = currentMcqs.length;
+  const answered = Object.keys(selectedAnswers).filter(id => selectedAnswers[id]).length;
+  const el = document.getElementById('mcqProgress');
+  if (el) el.textContent = `${answered} of ${total} answered`;
+}
+function flashcardMarkup(card, index, large=false) {
+  return `<div class="flashcard-container${large ? ' study-card-wrap' : ''}">
+    <div class="flashcard" role="button" tabindex="0" aria-label="Flashcard: ${escapeHtml(card.term)}. Press Enter or Space to flip." data-card-index="${index}">
+      <div class="flashcard-front">${escapeHtml(card.term)}</div>
+      <div class="flashcard-back"><div class="flashcard-answer">${inlineCodeText(card.definition)}</div></div>
+    </div></div>`;
+}
+function bindFlashcard(card) {
+  const flip = () => card.classList.toggle('flipped');
+  card.addEventListener('click', flip);
+  card.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
+  });
+}
+function renderFlashcards() {
+  const out = document.getElementById('flashcardsResult');
+  out.innerHTML = `<div class="flashcard-toolbar" style="grid-column:1/-1">
+    <button class="secondary" id="studyModeBtn" style="margin-top:0">Study mode</button>
+  </div>` + flashcardData.map((c,i) => flashcardMarkup(c,i)).join('');
+  out.querySelectorAll('.flashcard').forEach(bindFlashcard);
+  document.getElementById('studyModeBtn').onclick = openStudyMode;
+}
+function openStudyMode() {
+  studyOrder = flashcardData.map((_,i)=>i);
+  studyIndex = 0;
+  document.getElementById('studyOverlay')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'studyOverlay';
+  overlay.className = 'auth-screen active';
+  overlay.style.zIndex = '900';
+  overlay.innerHTML = `<div class="auth-card" style="max-width:760px;width:95%">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <h2 style="text-align:left;margin:0">Study mode</h2>
+      <button class="secondary" id="closeStudyBtn" style="margin:0;padding:7px 12px">Close</button>
+    </div>
+    <div id="studyCounter" class="muted" style="text-align:center;margin-top:14px"></div>
+    <div id="studyCard"></div>
+    <div class="study-controls" style="justify-content:center">
+      <button class="secondary" id="studyPrev">Previous</button>
+      <button class="secondary" id="studyShuffle">Shuffle</button>
+      <button class="primary" id="studyNext" style="margin-top:12px">Next</button>
+    </div><p class="muted" style="text-align:center">Use ← and → arrow keys to navigate.</p>
+  </div>`;
+  document.body.appendChild(overlay);
+  document.getElementById('closeStudyBtn').onclick = () => overlay.remove();
+  document.getElementById('studyPrev').onclick = () => { studyIndex=(studyIndex-1+studyOrder.length)%studyOrder.length; renderStudyCard(); };
+  document.getElementById('studyNext').onclick = () => { studyIndex=(studyIndex+1)%studyOrder.length; renderStudyCard(); };
+  document.getElementById('studyShuffle').onclick = () => {
+    for(let i=studyOrder.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[studyOrder[i],studyOrder[j]]=[studyOrder[j],studyOrder[i]];}
+    studyIndex=0; renderStudyCard();
+  };
+  overlay.addEventListener('keydown', e => {
+    if(e.key==='ArrowRight'){studyIndex=(studyIndex+1)%studyOrder.length;renderStudyCard();}
+    if(e.key==='ArrowLeft'){studyIndex=(studyIndex-1+studyOrder.length)%studyOrder.length;renderStudyCard();}
+    if(e.key==='Escape') overlay.remove();
+  });
+  renderStudyCard();
+}
+function renderStudyCard() {
+  const idx=studyOrder[studyIndex];
+  document.getElementById('studyCounter').textContent=`${studyIndex+1} of ${studyOrder.length}`;
+  const holder=document.getElementById('studyCard');
+  holder.innerHTML=flashcardMarkup(flashcardData[idx],idx,true);
+  holder.querySelector('.flashcard').addEventListener('click',e=>e.currentTarget.classList.toggle('flipped'));
+  holder.querySelector('.flashcard').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.classList.toggle('flipped');}});
+}
 function escapeHtml(s) {
   if (s === null || s === undefined) return '';
   return String(s)
@@ -471,9 +651,21 @@ async function loadNotes() {
   recentList.innerHTML = '';
 
   if (notes.length === 0) {
-    recentList.innerHTML = '<p class="muted">No notes uploaded yet. Use the panel on the left to get started!</p>';
+    // Friendly empty state with icon, message, and a CTA button that
+    // takes the user to the upload form in the sidebar.
+    recentList.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">📭</div>
+        <p class="empty-msg">No notes yet — upload your first one to get started!</p>
+        <button class="primary" id="emptyUploadBtn">Upload your first note</button>
+      </div>`;
+    const emptyBtn = document.getElementById('emptyUploadBtn');
+    if (emptyBtn) {
+      emptyBtn.onclick = () => focusUploadForm();
+    }
   } else {
-    notes.slice(0, 3).forEach(n => {
+    // Show up to 6 recent notes as cards in the grid.
+    notes.slice(0, 6).forEach(n => {
       const card = document.createElement('div');
       card.className = 'recent-note-card';
       card.onclick = () => selectNote(n.id);
@@ -545,6 +737,50 @@ function selectNote(id) {
   loadChatHistory();
 }
 
+// Focus the upload form in the sidebar (used by the empty-state CTA button
+// and by feature-card clicks when there are no notes yet).
+function focusUploadForm() {
+  const titleInput = document.getElementById('titleInput');
+  if (titleInput) {
+    titleInput.focus();
+    titleInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+// "What you can do" feature cards on the dashboard. Clicking a card:
+//   - If the user has at least one note: open the most recent note in the
+//     workspace AND switch to the matching feature tab.
+//   - If the user has no notes: scroll to the upload form in the sidebar
+//     so they can add their first note.
+async function openFeature(feature) {
+  try {
+    const notes = await api('/api/notes');
+    if (notes.length === 0) {
+      focusUploadForm();
+      return;
+    }
+    // notes are returned sorted by id DESC, so [0] is the most recent.
+    selectNote(notes[0].id);
+    // Activate the tab matching the clicked feature.
+    const tabBtn = document.querySelector(`.tab-btn[data-tab="${feature}"]`);
+    if (tabBtn) tabBtn.click();
+  } catch (e) {
+    // api() already handles 401 (shows auth screen). For other errors, ignore.
+  }
+}
+
+document.querySelectorAll('.feature-card').forEach(card => {
+  const handler = () => openFeature(card.dataset.feature);
+  card.onclick = handler;
+  // Keyboard accessibility: Enter / Space triggers the same action.
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handler();
+    }
+  });
+});
+
 document.getElementById('uploadBtn').onclick = async () => {
   const title = document.getElementById('titleInput').value;
   const text = document.getElementById('textInput').value;
@@ -602,10 +838,10 @@ document.getElementById('genSummaryBtn').onclick = async () => {
   try {
     const data = await api(`/api/notes/${currentNoteId}/summary`, { method: 'POST' });
     const topics = data.topics ? data.topics.split(',').map(t => `<li>${escapeHtml(t.trim())}</li>`).join('') : '';
-    out.innerHTML = `<p style="white-space:pre-wrap; line-height: 1.6;">${escapeHtml(data.summary)}</p>
+    out.innerHTML = `<div class="summary-content">${renderSummaryMarkdown(data.summary)}</div>
       ${topics ? `<h4 style="margin-top:20px; color: var(--accent);">Important Topics</h4><ul class="topics">${topics}</ul>` : ''}`;
   } catch (e) { out.innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`; }
-  setBtnLoading(btn, false, '', 'Generate Summary');
+  setBtnLoading(btn, false, '', 'Regenerate'); btn.classList.add('regenerate-btn');
 };
 
 document.getElementById('genQuestionsBtn').onclick = async () => {
@@ -619,23 +855,23 @@ document.getElementById('genQuestionsBtn').onclick = async () => {
     });
     out.innerHTML = data.map((q,i) => `
       <div class="question-card" style="animation-delay:${i * 0.04}s">
-        <div class="q-header"><b style="color: var(--accent);">Q${i+1}</b> <span style="color: var(--muted); font-size: 0.78rem; text-transform: uppercase;">${escapeHtml(q.type)}</span><br>${escapeHtml(q.question)}</div>
+        <div class="q-header"><b style="color: var(--accent);">Q${i+1}</b> <span style="color: var(--muted); font-size: 0.78rem; text-transform: uppercase;">${escapeHtml(q.type)}</span><br>${inlineCodeText(q.question)}</div>
         <textarea class="answer-input" data-question="${escapeHtml(q.question)}" placeholder="Type your answer here..." style="min-height: 100px;"></textarea>
         <div class="q-actions">
             <button class="primary check-answer-btn" style="margin-top: 0;">Check Answer</button>
             <button class="secondary toggle-hint-btn" style="margin-top: 0;">Show Hint</button>
         </div>
         <div class="feedback-box muted" style="display:none;"></div>
-        <div class="hint-box muted" style="display:none;">💡 ${escapeHtml(q.answer_hint || 'No hint provided.')}</div>
+        <div class="hint-box muted" style="display:none;">💡 ${inlineCodeText(q.answer_hint || 'No hint provided.')}</div>
       </div>`).join('');
   } catch (e) { out.innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`; }
-  setBtnLoading(btn, false, '', 'Generate Practice Questions');
+  setBtnLoading(btn, false, '', 'Regenerate'); btn.classList.add('regenerate-btn');
 };
 
 document.getElementById('questionsResult').addEventListener('click', async function(e) {
   const target = e.target;
   if (!target.classList.contains('primary') && !target.classList.contains('secondary')) return;
-  const card = target.closest('.card');
+  const card = target.closest('.question-card');
   if (target.classList.contains('toggle-hint-btn')) {
     const box = card.querySelector('.hint-box');
     if (box.style.display === 'none' || box.style.display === '') { box.style.display = 'block'; target.textContent = 'Hide Hint'; }
@@ -675,20 +911,11 @@ document.getElementById('genFlashcardsBtn').onclick = async () => {
         throw new Error("The AI didn't return any valid flashcards. Please try again.");
     }
 
-    out.innerHTML = data.map((c, i) => `
-      <div class="flashcard-container" style="animation-delay:${i * 0.06}s">
-        <div class="flashcard" id="card-${i}">
-          <div class="flashcard-front">${escapeHtml(c.term)}</div>
-          <div class="flashcard-back">${escapeHtml(c.definition)}</div>
-        </div>
-      </div>`).join('');
-
-    document.querySelectorAll('.flashcard').forEach(card => {
-      card.addEventListener('click', () => card.classList.toggle('flipped'));
-    });
+    flashcardData = data;
+    renderFlashcards();
 
   } catch (e) { out.innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`; }
-  setBtnLoading(btn, false, '', 'Generate Flashcards');
+  setBtnLoading(btn, false, '', 'Regenerate'); btn.classList.add('regenerate-btn');
 };
 
 document.getElementById('genMcqBtn').onclick = async () => {
@@ -706,19 +933,20 @@ document.getElementById('genMcqBtn').onclick = async () => {
     renderMcqs();
     document.getElementById('submitQuizBtn').style.display = 'inline-block';
   } catch (e) { out.innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`; }
-  setBtnLoading(btn, false, '', 'Generate MCQ Quiz');
+  setBtnLoading(btn, false, '', 'Regenerate'); btn.classList.add('regenerate-btn');
 };
 
 function renderMcqs() {
   const out = document.getElementById('mcqResult');
   out.innerHTML = currentMcqs.map((m, i) => `
     <div class="mcq" style="animation-delay:${i * 0.05}s">
-      <div style="margin-bottom: 12px; display: flex; align-items: flex-start; gap: 8px;"><span class="q-num">${i+1}</span><span style="font-size: 1.02rem; line-height: 1.5; padding-top: 3px;">${escapeHtml(m.question)}</span></div>
+      <div style="margin-bottom: 12px; display: flex; align-items: flex-start; gap: 8px;"><span class="q-num">${i+1}</span><span style="font-size: 1.02rem; line-height: 1.5; padding-top: 3px;">${inlineCodeText(m.question)}</span></div>
       ${['a','b','c','d'].map(opt => `
         <div class="option" data-mcq="${m.id}" data-opt="${opt}" onclick="selectOption(${m.id}, '${opt}')">
-          <b>${opt.toUpperCase()}.</b> ${escapeHtml(m['option_' + opt])}
+          <b>${opt.toUpperCase()}.</b> ${inlineCodeText(m['option_' + opt])}
         </div>`).join('')}
     </div>`).join('');
+  updateMcqProgress();
 }
 
 function selectOption(mcqId, opt) {
@@ -726,6 +954,7 @@ function selectOption(mcqId, opt) {
   document.querySelectorAll(`.option[data-mcq="${mcqId}"]`).forEach(el => {
     el.classList.toggle('selected', el.dataset.opt === opt);
   });
+  updateMcqProgress();
 }
 
 document.getElementById('submitQuizBtn').onclick = async () => {

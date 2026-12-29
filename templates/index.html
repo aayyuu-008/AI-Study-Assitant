@@ -242,6 +242,10 @@
     .user-badge-fixed { bottom: 12px; right: 12px; padding: 6px 6px 6px 12px; }
     .user-badge-fixed .user-name { max-width: 110px; font-size: 0.78rem; }
   }
+.pw-toggle { color: var(--text); }
+.pw-toggle svg { display: block; }
+.pw-toggle .eye, .pw-toggle.showing .eye-off { display: none; }
+.pw-toggle.showing .eye { display: block; }
 </style>
 <!-- Dark mode wipe: paste this whole block just before </head> in templates/index.html -->
 <style>
@@ -349,7 +353,19 @@ html.theming *:not(.knob){transition:none!important}
         <input type="email" id="emailInput" placeholder="you@email.com">
         <div class="pw-field">
           <input type="password" id="passwordInput" placeholder="Password">
-          <button type="button" class="pw-toggle" id="pwToggleBtn" aria-label="Show password">👁️</button>
+          <button type="button" class="pw-toggle" id="pwToggleBtn" aria-label="Show password">
+  <svg class="eye" viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+    <path fill-rule="evenodd" d="M1 12C3.500 7 7.500 5 12 5s8.500 2 11 7c-2.500 5-6.500 7-11 7S3.500 17 1 12zM12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 10.200a1.800 1.800 0 1 0 0 3.600 1.800 1.800 0 1 0 0-3.600z"/>
+  </svg>
+  <svg class="eye-off" viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+    <mask id="eyeCut">
+      <rect width="24" height="24" fill="white"/>
+      <path d="M5 21L19 3" stroke="black" stroke-width="5"/>
+    </mask>
+    <path mask="url(#eyeCut)" fill-rule="evenodd" d="M1 12C3.500 7 7.500 5 12 5s8.500 2 11 7c-2.500 5-6.500 7-11 7S3.500 17 1 12zM12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 10.200a1.800 1.800 0 1 0 0 3.600 1.800 1.800 0 1 0 0-3.600z"/>
+    <path d="M5 21L19 3" stroke="currentColor" stroke-width="2.400" stroke-linecap="round"/>
+  </svg>
+</button>
         </div>
         <div class="pw-hint" id="pwHint">At least 8 characters, with a letter and a number</div>
         <button class="primary" id="authSubmitBtn">Create Account</button>
@@ -610,7 +626,7 @@ document.getElementById('pwToggleBtn').onclick = function () {
   const pw = document.getElementById('passwordInput');
   const show = pw.type === 'password';
   pw.type = show ? 'text' : 'password';
-  this.textContent = show ? '🙈' : '👁️';
+  this.classList.toggle('showing', show);
   this.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
 };
 

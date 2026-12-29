@@ -59,7 +59,7 @@ GROQ_TIMEOUT_SECONDS = 90
 # 5. 2000 gives the model room to think AND emit the full JSON array.
 GROQ_EXTRA_TOKENS = 2000
 # If every model is rate-limited, wait at most this long (seconds) and retry once.
-GROQ_MAX_RATE_LIMIT_WAIT = 40
+GROQ_MAX_RATE_LIMIT_WAIT = 5
 
 # Generation defaults
 DEFAULT_QUESTION_COUNT = 8
@@ -67,7 +67,7 @@ DEFAULT_FLASHCARD_COUNT = 6
 DEFAULT_MCQ_COUNT = 5
 
 # Context / token limits
-NOTE_CONTEXT_CHARS = 8000 if GROQ_API_KEY else 12000   # max note chars sent to the model
+NOTE_CONTEXT_CHARS = 6000 if GROQ_API_KEY else 12000   # max note chars sent to the model
 EVAL_CONTEXT_CHARS = 8000         # smaller window for answer evaluation
 OLLAMA_TIMEOUT_SECONDS = 300
 
@@ -246,48 +246,83 @@ def _ask_ollama(messages: list[dict[str, str]], max_tokens: int, json_mode: bool
     return resp.json().get("message", {}).get("content", "")
 
 
-def _retry_seconds(error_text: str) -> float:
-    """Read 'Please try again in 18.39s' from a Groq 429 message (default 20s)."""
-    match = re.search(r"try again in ([0-9.]+)s", error_text)
-    return float(match.group(1)) if match else 20.0
+def _retry_seconds(error_text: str, default: float = 5.0) -> float:
+    """Extract Groq's suggested retry delay from its 429 response."""
+    match = re.search(r"try again in\s+([0-9.]+)\s*s", error_text, re.IGNORECASE)
+    if not match:
+        return default
+    try:
+        return max(0.0, float(match.group(1)))
+    except ValueError:
+        return default
 
 
 def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
-    """Call the Groq cloud chat-completions endpoint.
+    """Call Groq, falling back on unsupported models without long blocking waits.
 
-    We intentionally do NOT use Groq's response_format=json_object here, because
-    that mode only permits a top-level JSON object, while several of our prompts
-    ask for a top-level JSON array. Our prompts already request JSON explicitly,
-    and parse_json_response() robustly extracts it from the raw text.
-
-    Resilience on the free plan:
-      * model rejected (retired / not found) -> try the next model
-      * rate limit (429) -> try the next model (each model has its own
-        per-minute budget); if all are limited, wait a few seconds and retry once
-      * any other error -> raised with Groq's real message
+    A short retry is allowed for brief rate limits. Longer rate limits are
+    returned immediately as an LLMError so a web worker is not held for tens
+    of seconds (which can cause gateway timeouts on hosting platforms).
     """
     models = [GROQ_MODEL] + [m for m in GROQ_FALLBACK_MODELS if m != GROQ_MODEL]
     last_error = "Groq request failed."
+    retry_waits: list[float] = []
 
-    for attempt in range(2):
-        rate_limited = False
-        shortest_wait: float | None = None
+    for model in models:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": MODEL_TEMPERATURE,
+            "top_p": MODEL_TOP_P,
+            "max_tokens": max_tokens,
+        }
+        if model.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "medium"
 
-        for model in models:
-            payload: dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "temperature": MODEL_TEMPERATURE,
-                "top_p": MODEL_TOP_P,
-                "max_tokens": max_tokens,
-            }
-            if model.startswith("openai/gpt-oss"):
-                # "medium" (not "low"): low reasoning caused the model to
-                # shortcut and generate only 1 MCQ/flashcard instead of the
-                # requested count. medium follows the "create N items"
-                # instruction properly.
-                payload["reasoning_effort"] = "medium"
+        try:
+            resp = requests.post(
+                GROQ_URL,
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=GROQ_TIMEOUT_SECONDS,
+            )
+        except requests.exceptions.RequestException as exc:
+            raise LLMError(f"AI service connection error: {exc}") from exc
 
+        if resp.ok:
+            try:
+                message = resp.json()["choices"][0]["message"]
+                return message.get("content") or ""
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise LLMError("The AI service returned an unexpected response.") from exc
+
+        print("GROQ ERROR:", resp.status_code, model, resp.text, flush=True)
+        last_error = f"Groq {resp.status_code} (model: {model}): {resp.text[:300]}"
+
+        if resp.status_code == 429:
+            retry_header = resp.headers.get("retry-after", "")
+            try:
+                wait = float(retry_header) if retry_header else _retry_seconds(resp.text)
+            except ValueError:
+                wait = _retry_seconds(resp.text)
+            retry_waits.append(max(0.0, wait))
+            continue
+
+        if resp.status_code in (400, 404) and "model" in resp.text.lower():
+            continue
+
+        raise LLMError(last_error)
+
+    if retry_waits:
+        wait = max(retry_waits)
+        if wait <= GROQ_MAX_RATE_LIMIT_WAIT:
+            time.sleep(wait + 0.5)
+            # One retry against the preferred model only; avoid multiplying
+            # requests when the account is already at its token limit.
+            payload["model"] = GROQ_MODEL
             try:
                 resp = requests.post(
                     GROQ_URL,
@@ -298,36 +333,17 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
                     json=payload,
                     timeout=GROQ_TIMEOUT_SECONDS,
                 )
+                if resp.ok:
+                    message = resp.json()["choices"][0]["message"]
+                    return message.get("content") or ""
+                last_error = f"Groq {resp.status_code}: {resp.text[:300]}"
             except requests.exceptions.RequestException as exc:
-                raise LLMError(f"AI service error: {exc}") from exc
-
-            if resp.ok:
-                message = resp.json()["choices"][0]["message"]
-                return message.get("content") or ""
-
-            # Not OK: log Groq's real reason so it is visible in Render logs.
-            print("GROQ ERROR:", resp.status_code, model, resp.text, flush=True)
-            last_error = f"Groq {resp.status_code} (model: {model}): {resp.text[:300]}"
-
-            if resp.status_code == 429:
-                rate_limited = True
-                wait = _retry_seconds(resp.text)
-                shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
-                continue
-            if resp.status_code in (400, 404) and "model" in resp.text.lower():
-                continue
-            raise LLMError(last_error)
-
-        # Every model failed. If it was only rate limiting, wait once and retry.
-        if (
-            rate_limited
-            and attempt == 0
-            and shortest_wait is not None
-            and shortest_wait <= GROQ_MAX_RATE_LIMIT_WAIT
-        ):
-            time.sleep(shortest_wait + 1)
-            continue
-        break
+                raise LLMError(f"AI service connection error: {exc}") from exc
+        else:
+            raise LLMError(
+                f"Groq rate limit reached. Please wait about {int(wait) + 1} seconds, "
+                "then try again."
+            )
 
     raise LLMError(last_error)
 
@@ -715,7 +731,7 @@ def upload_note():
     file = request.files.get("file")
 
     if file and file.filename:
-        filename = file.filename
+        filename = os.path.basename(file.filename.replace("\\", "/"))
         filepath = os.path.join(UPLOAD_DIR, filename)
         file.save(filepath)
 
@@ -758,7 +774,7 @@ def generate_summary(note_id: int):
 
     prompt = SUMMARY_PROMPT.format(content=note["content"][:NOTE_CONTEXT_CHARS])
     try:
-        result = ask_llm(prompt, max_tokens=3000)
+        result = ask_llm(prompt, max_tokens=2200)
     except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 
@@ -787,7 +803,7 @@ def generate_questions(note_id: int):
     count = request_count(DEFAULT_QUESTION_COUNT)
     try:
         questions = generate_items_one_by_one(
-            QUESTION_SINGLE_PROMPT, None, 1500, count,
+            QUESTION_SINGLE_PROMPT, None, 1000, count,
             note["content"][:NOTE_CONTEXT_CHARS],
         )
     except LLMError as exc:
@@ -809,7 +825,7 @@ def generate_flashcards(note_id: int):
     count = request_count(DEFAULT_FLASHCARD_COUNT)
     try:
         flashcards = generate_items_one_by_one(
-            FLASHCARD_SINGLE_PROMPT, FLASHCARDS_SYSTEM, 1200, count,
+            FLASHCARD_SINGLE_PROMPT, FLASHCARDS_SYSTEM, 800, count,
             note["content"][:NOTE_CONTEXT_CHARS],
         )
     except LLMError as exc:
@@ -833,7 +849,7 @@ def generate_mcq(note_id: int):
     count = request_count(DEFAULT_MCQ_COUNT)
     try:
         mcqs = generate_items_one_by_one(
-            MCQ_SINGLE_PROMPT, None, 1500, count,
+            MCQ_SINGLE_PROMPT, None, 1000, count,
             note["content"][:NOTE_CONTEXT_CHARS],
         )
     except LLMError as exc:
@@ -928,7 +944,7 @@ def check_answer(note_id: int):
         content=note["content"][:EVAL_CONTEXT_CHARS],
     )
     try:
-        result = ask_llm(prompt, max_tokens=2000, json_mode=True)
+        result = ask_llm(prompt, max_tokens=1200, json_mode=True)
         evaluation = parse_json_response(result)
         if isinstance(evaluation, list):
             evaluation = evaluation[0] if evaluation else {}
@@ -959,7 +975,7 @@ def chat_with_notes(note_id: int):
         content=note["content"][:NOTE_CONTEXT_CHARS], question=user_question
     )
     try:
-        answer = ask_llm(prompt, system=CHAT_SYSTEM, max_tokens=2500)
+        answer = ask_llm(prompt, system=CHAT_SYSTEM, max_tokens=1800)
     except LLMError as exc:
         return jsonify({"error": str(exc)}), 503
 

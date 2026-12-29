@@ -5,9 +5,10 @@ Uploads notes/PDFs and uses an LLM to generate summaries, practice questions,
 MCQs, flashcards, evaluate answers, and power a "chat with my notes" assistant.
 All data is stored in a local SQLite DB.
 
-AI backend auto-detects:
-  - If GROQ_API_KEY is set  -> uses Groq cloud API (for deployment / fast inference)
-  - Otherwise               -> uses local Ollama (for local dev, no API key needed)
+AI backend provider order:
+  - GEMINI_API_KEY -> Gemini cloud API (primary)
+  - GROQ_API_KEY   -> Groq cloud API (fallback)
+  - Otherwise      -> local Ollama (for local development)
 
 Authentication:
   - Session-based login (Flask sessions + werkzeug password hashing)
@@ -38,12 +39,18 @@ DB_PATH = os.path.join(BASE_DIR, "study_assistant.db")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-# --- Local Ollama (used when GROQ_API_KEY is not set) ---
+# --- Cloud AI providers ---
+# Gemini is tried first when GEMINI_API_KEY is configured; Groq is the fallback.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash").strip()
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_TIMEOUT_SECONDS = 90
+
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+
+# Local Ollama is used only when no cloud API key is configured.
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
-
-# --- Groq cloud (used when GROQ_API_KEY is set) ---
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 # Old Llama models (llama-3.2-3b-preview, llama-3.1-8b-instant) were shut down
 # on Groq, so the default is now a current model. If GROQ_MODEL is empty or
 # missing, this default is used.
@@ -67,7 +74,7 @@ DEFAULT_FLASHCARD_COUNT = 6
 DEFAULT_MCQ_COUNT = 5
 
 # Context / token limits
-NOTE_CONTEXT_CHARS = 6000 if GROQ_API_KEY else 12000   # max note chars sent to the model
+NOTE_CONTEXT_CHARS = 3000 if GROQ_API_KEY else 12000   # keep Groq prompts smaller to reduce TPM usage
 EVAL_CONTEXT_CHARS = 8000         # smaller window for answer evaluation
 OLLAMA_TIMEOUT_SECONDS = 300
 
@@ -205,15 +212,89 @@ def ask_llm(
     max_tokens: int = 1500,
     json_mode: bool = False,
 ) -> str:
-    """Call the LLM. Uses Groq if GROQ_API_KEY is set, otherwise local Ollama."""
+    """Use Gemini first, then Groq; use local Ollama if neither cloud key exists."""
     messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
 
+    errors: list[str] = []
+    if GEMINI_API_KEY:
+        try:
+            return _ask_gemini(messages, max_tokens, json_mode)
+        except LLMError as exc:
+            errors.append(f"Gemini: {exc}")
+            print(f"Gemini failed; trying Groq fallback: {exc}", flush=True)
+
     if GROQ_API_KEY:
-        return _ask_groq(messages, max_tokens)
+        try:
+            return _ask_groq(messages, max_tokens)
+        except LLMError as exc:
+            errors.append(f"Groq: {exc}")
+            if not GEMINI_API_KEY:
+                raise
+            raise LLMError("Both configured AI providers failed. " + " | ".join(errors)) from exc
+
+    if GEMINI_API_KEY:
+        raise LLMError("Gemini failed and no Groq fallback is configured. " + " | ".join(errors))
+
     return _ask_ollama(messages, max_tokens, json_mode)
+
+
+def _ask_gemini(messages: list[dict[str, str]], max_tokens: int, json_mode: bool) -> str:
+    """Call the Gemini Developer API using its generateContent REST endpoint."""
+    system_text = "\n\n".join(
+        item["content"] for item in messages if item.get("role") == "system"
+    ).strip()
+    user_parts = [
+        {"text": item.get("content", "")}
+        for item in messages if item.get("role") != "system"
+    ]
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": user_parts}],
+        "generationConfig": {
+            "maxOutputTokens": max_tokens,
+            "temperature": MODEL_TEMPERATURE,
+            "topP": MODEL_TOP_P,
+        },
+    }
+    if system_text:
+        payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+    if json_mode:
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+
+    url = GEMINI_URL.format(model=GEMINI_MODEL)
+    headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+
+    # Retry only brief transient capacity/rate-limit failures; then let ask_llm
+    # switch to Groq instead of keeping a Render worker waiting for a long time.
+    for attempt in range(2):
+        try:
+            resp = requests.post(
+                url, headers=headers, json=payload, timeout=GEMINI_TIMEOUT_SECONDS
+            )
+        except requests.exceptions.RequestException as exc:
+            raise LLMError(f"Gemini connection error: {exc}") from exc
+
+        if resp.ok:
+            try:
+                data = resp.json()
+                parts = data["candidates"][0]["content"]["parts"]
+                answer = "".join(part.get("text", "") for part in parts).strip()
+                if not answer:
+                    raise ValueError("empty Gemini response")
+                return answer
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise LLMError("Gemini returned an empty or unexpected response.") from exc
+
+        detail = resp.text[:500]
+        print("GEMINI ERROR:", resp.status_code, detail, flush=True)
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(1.5)
+            continue
+        raise LLMError(f"Gemini HTTP {resp.status_code}: {detail}")
+
+    raise LLMError("Gemini request failed after a retry.")
 
 
 def _ask_ollama(messages: list[dict[str, str]], max_tokens: int, json_mode: bool) -> str:
@@ -277,7 +358,7 @@ def _ask_groq(messages: list[dict[str, str]], max_tokens: int) -> str:
             "max_tokens": max_tokens,
         }
         if model.startswith("openai/gpt-oss"):
-            payload["reasoning_effort"] = "medium"
+            payload["reasoning_effort"] = os.environ.get("GROQ_REASONING_EFFORT", "low")
 
         try:
             resp = requests.post(
@@ -436,8 +517,18 @@ def generate_items_one_by_one(
                 print(f"Generated item {i + 1}/{count}", flush=True)
         except (LLMError, ValueError) as exc:
             print(f"Item {i + 1}/{count} failed: {exc}", flush=True)
-    if not items:
-        raise LLMError("Could not generate any items. Please try again.")
+            # Do not silently report a partial set as a successful generation.
+            if isinstance(exc, LLMError):
+                raise LLMError(
+                    f"Generated {len(items)} of {count} items before the AI service "
+                    f"stopped responding. Please wait a minute and try again. Details: {exc}"
+                ) from exc
+            raise LLMError(
+                f"The AI returned an invalid item after generating {len(items)} of "
+                f"{count}. Please try again."
+            ) from exc
+    if len(items) != count:
+        raise LLMError(f"Generated {len(items)} of {count} items. Please try again.")
     return items
 
 
@@ -825,7 +916,7 @@ def generate_flashcards(note_id: int):
     count = request_count(DEFAULT_FLASHCARD_COUNT)
     try:
         flashcards = generate_items_one_by_one(
-            FLASHCARD_SINGLE_PROMPT, FLASHCARDS_SYSTEM, 800, count,
+            FLASHCARD_SINGLE_PROMPT, FLASHCARDS_SYSTEM, 500, count,
             note["content"][:NOTE_CONTEXT_CHARS],
         )
     except LLMError as exc:
@@ -849,7 +940,7 @@ def generate_mcq(note_id: int):
     count = request_count(DEFAULT_MCQ_COUNT)
     try:
         mcqs = generate_items_one_by_one(
-            MCQ_SINGLE_PROMPT, None, 1000, count,
+            MCQ_SINGLE_PROMPT, None, 650, count,
             note["content"][:NOTE_CONTEXT_CHARS],
         )
     except LLMError as exc:
